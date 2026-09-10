@@ -34,6 +34,10 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   return an error naming the unknown value (#609).
 * `datetime.Interval.UnmarshalMsgpack()` left the receiver partially
   decoded on error. The receiver is now left unchanged (#609).
+* A data race between two reader goroutines of one connection: the length
+  buffer and the msgpack decoder were per-connection fields, while a
+  writer-initiated reconnect starts a new reader before the previous one
+  has finished draining the data buffered by the broken connection.
 
 ## [v3.0.2] - 2026-09-10
 
