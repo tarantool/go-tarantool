@@ -353,13 +353,20 @@ func IsTarantoolEE() (bool, error) {
 // instance with StopTarantool.
 // Process must be stopped with StopTarantool.
 func RestartTarantool(inst *TarantoolInstance) error {
+	if inst == nil || inst.Cmd == nil {
+		return fmt.Errorf("failed to restart Tarantool: no instance to restart")
+	}
+
 	startedInst, err := StartTarantool(inst.Opts)
+	if err != nil {
+		return err
+	}
 
 	inst.Cmd.Process = startedInst.Cmd.Process
 	inst.st = startedInst.st
 	inst.log = startedInst.log
 
-	return err
+	return nil
 }
 
 func removeByMask(dir string, masks ...string) error {
