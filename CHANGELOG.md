@@ -23,6 +23,10 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
 - Support `crud.atomic_batch` request.
 - Support `crud.locate` request.
 - Support `crud.storage_call` and `crud.storage_call_many` requests.
+* `Connection.ServerGreeting()` returns the greeting of the current
+  connection without a data race. The `Connection.Greeting` field is
+  deprecated: a plain field read cannot be synchronized with the reconnect
+  that replaces it.
 
 ### Changed
 
@@ -43,6 +47,12 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   buffer and the msgpack decoder were per-connection fields, while a
   writer-initiated reconnect starts a new reader before the previous one
   has finished draining the data buffered by the broken connection.
+* `Connection.Addr()` no longer blocks for the duration of a reconnect
+  attempt: the address is published atomically instead of being guarded by
+  the connection mutex.
+* A data race on the server protocol info and greeting, rewritten on every
+  reconnect while `ProtocolInfo()`, `NewWatcher()`, `SetSchema()` and
+  `ConnectionPool` read them without synchronization.
 * `test_helpers.RestartTarantool()` panicked instead of returning an error
   when the instance failed to start again.
 
