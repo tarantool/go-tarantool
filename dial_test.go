@@ -211,6 +211,63 @@ func dialIo(t *testing.T,
 	return conn, dialer
 }
 
+// closingConn is a connection that completed the handshake with watchers
+// support and is closed by the server after delay.
+type closingConn struct {
+	mockIoConn
+
+	delay time.Duration
+}
+
+func (c *closingConn) Read([]byte) (int, error) {
+	time.Sleep(c.delay)
+	return 0, errors.New("closed by the server")
+}
+
+func (c *closingConn) Write(b []byte) (int, error) { return len(b), nil }
+
+func (c *closingConn) Close() error { return nil }
+
+func (c *closingConn) ProtocolInfo() tarantool.ProtocolInfo {
+	return tarantool.ProtocolInfo{
+		Version:  6,
+		Features: []iproto.Feature{iproto.IPROTO_FEATURE_WATCHERS},
+	}
+}
+
+type closingDialer struct {
+	delay time.Duration
+}
+
+func (d closingDialer) Dial(context.Context, tarantool.DialOpts) (tarantool.Conn, error) {
+	return &closingConn{delay: d.delay}, nil
+}
+
+// TestConnect_ClosedRightAfterHandshake closes the connection while Connect
+// subscribes to the shutdown event. The reader must not announce Closed
+// before Connect announces Connected.
+func TestConnect_ClosedRightAfterHandshake(t *testing.T) {
+	for i := range 500 {
+		notify := make(chan tarantool.ConnEvent, 16)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		dialer := closingDialer{delay: time.Duration(i%200) * time.Microsecond}
+		conn, err := tarantool.Connect(ctx, dialer, tarantool.Opts{
+			SkipSchema: true,
+			Notify:     notify,
+		})
+		cancel()
+
+		require.NoError(t, err)
+		require.NoError(t, conn.Close())
+
+		var kinds []tarantool.ConnEventKind
+		for len(notify) > 0 {
+			kinds = append(kinds, (<-notify).Kind)
+		}
+		require.Equal(t, []tarantool.ConnEventKind{tarantool.Connected, tarantool.Closed}, kinds)
+	}
+}
+
 func TestConn_Close(t *testing.T) {
 	conn, dialer := dialIo(t, nil)
 	_ = conn.Close()

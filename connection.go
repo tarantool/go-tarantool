@@ -378,20 +378,17 @@ func Connect(ctx context.Context, dialer Dialer, opts Opts) (conn *Connection, e
 
 	conn.cond = sync.NewCond(&conn.mutex)
 
+	// The reader and writer may fail as soon as dial starts them. Keep
+	// reconnect from closing the connection until Connected is sent.
+	conn.mutex.Lock()
 	if conn.opts.Reconnect > 0 {
-		// We don't need these mutex.Lock()/mutex.Unlock() here, but
-		// runReconnects() expects mutex.Lock() to be set, so it's
-		// easier to add them instead of reworking runReconnects().
-		conn.mutex.Lock()
 		err = conn.runReconnects(ctx)
-		conn.mutex.Unlock()
-		if err != nil {
-			return nil, err
-		}
 	} else {
-		if err = conn.connect(ctx); err != nil {
-			return nil, err
-		}
+		err = conn.connect(ctx)
+	}
+	conn.mutex.Unlock()
+	if err != nil {
+		return nil, err
 	}
 
 	go conn.pinger()
@@ -548,14 +545,27 @@ func (conn *Connection) dial(ctx context.Context) error {
 	go conn.writer(c, c)
 	go conn.reader(c, c)
 
-	// Subscribe shutdown event to process graceful shutdown.
+	// Subscribe shutdown event to process graceful shutdown. It has to
+	// happen after the connection is published, because the watch request
+	// is sent over that very connection.
 	if conn.shutdownWatcher == nil &&
 		isFeatureInSlice(iproto.IPROTO_FEATURE_WATCHERS, info.Features) {
 		watcher, werr := conn.newWatcherImpl(shutdownEventKey, shutdownEventCallback)
 		if werr != nil {
-			return werr
+			// The connection itself is fine and already usable, so the dial
+			// must not fail here: returning an error would leave conn.c set,
+			// the reader and the writer running and the state connected,
+			// while the caller reports a failure and never notifies
+			// Connected. Only graceful shutdown support is lost, and the
+			// next reconnect retries the registration, because
+			// shutdownWatcher is still nil.
+			conn.logger.Warn(LogMsgShutdownWatcherFailed,
+				slog.Any(LogKeyError, werr),
+				slog.String(LogKeyAddress, conn.addrString()),
+			)
+		} else {
+			conn.shutdownWatcher = watcher
 		}
-		conn.shutdownWatcher = watcher
 	}
 
 	return nil
