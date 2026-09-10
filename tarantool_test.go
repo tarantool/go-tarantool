@@ -3706,19 +3706,23 @@ func TestFutureReleaseRaceOnReconnect(t *testing.T) {
 		Listen:       server,
 		WaitStart:    100 * time.Millisecond,
 		ConnectRetry: 10,
-		RetryTimeout: 50 * time.Millisecond,
+		RetryTimeout: 500 * time.Millisecond,
 	})
 	require.NoErrorf(t, err, "Unable to start Tarantool")
 	defer test_helpers.StopTarantoolWithCleanup(inst)
 
 	reconnectOpts := opts
-	reconnectOpts.Reconnect = 50 * time.Millisecond
+	reconnectOpts.Reconnect = 100 * time.Millisecond
 	reconnectOpts.MaxReconnects = 0
 
 	conn := test_helpers.ConnectWithValidation(t, testDialer, reconnectOpts)
 	defer func() { _ = conn.Close() }()
 
-	const workers = 64
+	const (
+		workers            = 64
+		workersStopTimeout = 30 * time.Second
+	)
+
 	slowEval := "local fiber = require('fiber'); fiber.sleep(0.02); return 1"
 
 	stop := make(chan struct{})
@@ -3740,8 +3744,20 @@ func TestFutureReleaseRaceOnReconnect(t *testing.T) {
 		}()
 	}
 
+	// Stop and join the workers on every exit path, including a failed
+	// require in the restart loop below: t.FailNow() unwinds with
+	// runtime.Goexit(), so an inline close(stop) at the end of the test
+	// would be skipped and the workers would keep spinning on an already
+	// closed connection for the rest of the test binary. Registered after
+	// the workers are spawned, so it runs before the deferred conn.Close()
+	// above and no worker touches the connection after it is closed.
+	defer func() {
+		close(stop)
+		waitWithTimeout(t, &wg, workersStopTimeout)
+	}()
+
 	// Restart the server several times while requests are in-flight so
-	// that the client's reader goroutine runs futures clear over
+	// that the client's reader goroutine runs futures clear over the
 	// pending futures concurrently with Future.Release().
 	const restarts = 5
 	for range restarts {
@@ -3754,9 +3770,24 @@ func TestFutureReleaseRaceOnReconnect(t *testing.T) {
 			"Reconnect failed")
 	}
 	time.Sleep(100 * time.Millisecond)
+}
 
-	close(stop)
-	wg.Wait()
+// waitWithTimeout waits for wg and fails the test if it does not finish in
+// time, instead of hanging until the timeout of `go test`.
+func waitWithTimeout(t *testing.T, wg *sync.WaitGroup, timeout time.Duration) {
+	t.Helper()
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		t.Fatalf("wait group did not finish in %s, a goroutine is likely stuck", timeout)
+	}
 }
 
 const threadsServer = "127.0.0.1:3017"
