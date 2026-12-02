@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"math/rand/v2"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -203,6 +205,49 @@ func dialIo(t *testing.T,
 	require.NotNil(t, conn)
 
 	return conn, dialer
+}
+
+// eofConn is a connection that completed the handshake with watchers support
+// and is closed by the server right after it.
+type eofConn struct {
+	mockIoConn
+}
+
+func (c *eofConn) Read([]byte) (int, error) {
+	// Spread the moment of the close over the end of Connect.
+	time.Sleep(time.Duration(rand.IntN(200)) * time.Microsecond)
+	return 0, io.EOF
+}
+
+func (c *eofConn) Write(b []byte) (int, error) { return len(b), nil }
+
+func (c *eofConn) Close() error { return nil }
+
+func (c *eofConn) ProtocolInfo() tarantool.ProtocolInfo {
+	return tarantool.ProtocolInfo{
+		Version:  6,
+		Features: []iproto.Feature{iproto.IPROTO_FEATURE_WATCHERS},
+	}
+}
+
+type eofDialer struct{}
+
+func (eofDialer) Dial(context.Context, tarantool.DialOpts) (tarantool.Conn, error) {
+	return &eofConn{}, nil
+}
+
+// TestConnect_ClosedRightAfterHandshake is a reproducer: the reader goroutine
+// closing the connection raced with Connect subscribing to the shutdown
+// event. Run it with the race detector.
+func TestConnect_ClosedRightAfterHandshake(t *testing.T) {
+	for range 500 {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		conn, err := tarantool.Connect(ctx, eofDialer{}, tarantool.Opts{SkipSchema: true})
+		cancel()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}
 }
 
 func TestConn_Close(t *testing.T) {

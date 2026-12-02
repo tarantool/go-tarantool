@@ -487,15 +487,30 @@ func (conn *Connection) dial(ctx context.Context) error {
 	go conn.writer(c, c)
 	go conn.reader(c, c)
 
-	// Subscribe shutdown event to process graceful shutdown.
-	if conn.shutdownWatcher == nil &&
-		isFeatureInSlice(iproto.IPROTO_FEATURE_WATCHERS,
-			conn.serverProtocolInfo.Features) {
+	// Subscribe shutdown event to process graceful shutdown. The reader
+	// goroutine is already running and may close the connection at any
+	// moment, so the watcher field is accessed under the same lock as in
+	// closeConnection.
+	conn.lockShards()
+	subscribe := conn.shutdownWatcher == nil &&
+		isFeatureInSlice(iproto.IPROTO_FEATURE_WATCHERS, conn.serverProtocolInfo.Features)
+	conn.unlockShards()
+	if subscribe {
 		watcher, werr := conn.newWatcherImpl(shutdownEventKey, shutdownEventCallback)
 		if werr != nil {
 			return werr
 		}
-		conn.shutdownWatcher = watcher
+
+		conn.lockShards()
+		if atomic.LoadUint32(&conn.state) == connClosed || conn.shutdownWatcher != nil {
+			// The connection has been closed meanwhile: closeConnection
+			// will not unregister this watcher, so do it here.
+			conn.unlockShards()
+			go watcher.Unregister()
+		} else {
+			conn.shutdownWatcher = watcher
+			conn.unlockShards()
+		}
 	}
 
 	return nil

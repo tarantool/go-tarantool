@@ -31,6 +31,10 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   return an error naming the unknown value (#609).
 * `datetime.Interval.UnmarshalMsgpack()` left the receiver partially
   decoded on error. The receiver is now left unchanged (#609).
+* `Connect()` raced with the reader goroutine when the server closed the
+  connection right after the handshake: the shutdown event watcher was
+  stored without a lock, and a watcher created for an already closed
+  connection was never unregistered.
 
 ## [v3.0.2] - 2026-09-10
 
