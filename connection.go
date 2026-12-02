@@ -379,6 +379,16 @@ func (conn *Connection) ClosedNow() bool {
 	return atomic.LoadUint32(&conn.state) == connClosed
 }
 
+// InFlight returns the number of requests that are sent through the
+// connection and are not completed yet: no response, cancellation or
+// timeout has happened for them. Asynchronous requests, such as the
+// IPROTO_WATCH and IPROTO_UNWATCH requests of watchers, are completed as
+// soon as they are queued for sending, so active watchers and server
+// events are not counted.
+func (conn *Connection) InFlight() int64 {
+	return conn.requestCnt.Load()
+}
+
 // Close closes Connection.
 // After this method called, there is no way to reopen this Connection.
 func (conn *Connection) Close() error {
