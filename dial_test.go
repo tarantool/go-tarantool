@@ -1414,3 +1414,27 @@ func TestConnEvent_Err(t *testing.T) {
 		assert.NoError(t, ev.Err)
 	})
 }
+
+func TestConnection_InFlight(t *testing.T) {
+	eof := make(chan struct{})
+	ctx, cancel := test_helpers.GetConnectContext()
+	defer cancel()
+	conn, err := tarantool.Connect(ctx, eofOnDemandDialer{eof: eof}, tarantool.Opts{
+		Timeout:    time.Hour, // Avoid pings.
+		SkipSchema: true,
+	})
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	require.Zero(t, conn.InFlight(), "the watcher of box.shutdown is not counted")
+
+	fut := conn.Do(tarantool.NewPingRequest())
+	require.Equal(t, int64(1), conn.InFlight())
+
+	// The server closes the connection without a response.
+	close(eof)
+	_, err = fut.Get()
+	require.Error(t, err)
+	require.Eventually(t, func() bool { return conn.InFlight() == 0 },
+		5*time.Second, time.Millisecond)
+}
