@@ -25,6 +25,15 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
 - Add the `ConnEvent.Err` field: the reason of a `Disconnected` or `Closed`
   event, such as a network error or `ErrConnectionClosed` for an explicit
   `Close`.
+- Add the experimental `x/pool` package: a prototype of the connection pool
+  for go-tarantool v4 with typed instance metadata, pluggable balancers,
+  per-instance state and events, waiting for conditions, and switching
+  between pools (for example, between geo-replicated clusters), also behind
+  the request methods of a single pool (`GeoPool`), fencing of instances
+  that reject requests (`Opts.Fence`) and failover between clusters by
+  their fenced instances (`FailoverSource`). The
+  `x/pool/pooltest` package provides fake instances to test code that uses
+  the pool without Tarantool. Their API may change in any release.
 
 ### Changed
 
