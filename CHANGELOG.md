@@ -29,6 +29,9 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   connection without a data race. The `Connection.Greeting` field is
   deprecated: a plain field read cannot be synchronized with the reconnect
   that replaces it.
+- Add the `ConnEvent.Err` field: the reason of a `Disconnected` or `Closed`
+  event, such as a network error or `ErrConnectionClosed` for an explicit
+  `Close`.
 
 ### Changed
 
