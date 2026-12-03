@@ -16,6 +16,13 @@ linters:
   settings:
     lll:
       line-length: 100
+    sloglint:
+      attr-only: true
+      no-global: all
+      static-msg: true
+      msg-style: lowercased
+      no-raw-keys: true
+      key-naming-case: snake
   exclusions:
     rules:
       - linters:
