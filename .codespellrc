@@ -1,5 +1,5 @@
 [codespell]
 skip = */testdata,./LICENSE,./datetime/timezones.go
-ignore-words-list = ro,gost,warmup
+ignore-words-list = ro,gost,warmup,allready
 count =
 quiet-level = 3
