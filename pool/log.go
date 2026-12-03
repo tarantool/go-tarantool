@@ -1,5 +1,7 @@
 package pool
 
+import "github.com/tarantool/go-tarantool/v3/internal/logging"
+
 const (
 	// LogMsgConnectFailed is a log message emitted when a connection
 	// attempt to a pool instance fails.
@@ -27,9 +29,8 @@ const (
 
 const (
 	// LogKeyInstance is a log key for a pool instance name.
-	LogKeyInstance = "instance"
-	// LogKeyError is a log key for an error value.
-	// It intentionally mirrors tarantool.LogKeyError to avoid an
-	// inter-package dependency.
-	LogKeyError = "error"
+	LogKeyInstance = logging.KeyInstance
+	// LogKeyError is a log key for an error value. It equals
+	// tarantool.LogKeyError.
+	LogKeyError = logging.KeyError
 )

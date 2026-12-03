@@ -1,5 +1,7 @@
 package tarantool
 
+import "github.com/tarantool/go-tarantool/v3/internal/logging"
+
 const (
 	// LogMsgReconnectFailed is a log message emitted when a reconnection
 	// attempt fails.
@@ -25,9 +27,9 @@ const (
 	// attempts.
 	LogKeyMaxAttempts = "max_attempts"
 	// LogKeyError is a log key for an error value.
-	LogKeyError = "error"
+	LogKeyError = logging.KeyError
 	// LogKeyRequestId is a log key for an IPROTO request ID.
 	LogKeyRequestId = "request_id"
 	// LogKeyAddress is a log key for a connection address.
-	LogKeyAddress = "address"
+	LogKeyAddress = logging.KeyAddress
 )
