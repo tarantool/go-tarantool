@@ -1190,3 +1190,84 @@ func TestGreetingDialer_Dial(t *testing.T) {
 	assert.Equal(t, string(testDialVersion[:]), conn.Greeting().Version)
 	assert.Equal(t, string(testDialSalt[:44]), conn.Greeting().Salt)
 }
+
+// eofOnDemandConn is a connection after the handshake that the server
+// closes when eof is closed.
+type eofOnDemandConn struct {
+	eofConn
+
+	eof <-chan struct{}
+}
+
+func (c *eofOnDemandConn) Read([]byte) (int, error) {
+	<-c.eof
+	return 0, io.EOF
+}
+
+type eofOnDemandDialer struct {
+	eof chan struct{}
+}
+
+func (d eofOnDemandDialer) Dial(context.Context, tarantool.DialOpts) (tarantool.Conn, error) {
+	return &eofOnDemandConn{eof: d.eof}, nil
+}
+
+func waitConnEvent(t *testing.T, notify <-chan tarantool.ConnEvent,
+	kind tarantool.ConnEventKind) tarantool.ConnEvent {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-notify:
+			if ev.Kind == kind {
+				return ev
+			}
+		case <-timeout:
+			t.Fatalf("no event of kind %d", kind)
+		}
+	}
+}
+
+func TestConnEvent_Err(t *testing.T) {
+	connect := func(t *testing.T) (*tarantool.Connection, chan tarantool.ConnEvent, chan struct{}) {
+		t.Helper()
+		notify := make(chan tarantool.ConnEvent, 16)
+		eof := make(chan struct{})
+		ctx, cancel := test_helpers.GetConnectContext()
+		defer cancel()
+		conn, err := tarantool.Connect(ctx, eofOnDemandDialer{eof: eof}, tarantool.Opts{
+			Timeout:    time.Hour, // Avoid pings.
+			SkipSchema: true,
+			Notify:     notify,
+		})
+		require.NoError(t, err)
+		return conn, notify, eof
+	}
+
+	t.Run("closed by the server", func(t *testing.T) {
+		conn, notify, eof := connect(t)
+		defer func() { _ = conn.Close() }()
+
+		close(eof)
+		ev := waitConnEvent(t, notify, tarantool.Closed)
+		require.ErrorIs(t, ev.Err, io.EOF)
+	})
+
+	t.Run("closed by the client", func(t *testing.T) {
+		conn, notify, eof := connect(t)
+		defer close(eof)
+
+		require.NoError(t, conn.Close())
+		ev := waitConnEvent(t, notify, tarantool.Closed)
+		require.ErrorIs(t, ev.Err, tarantool.ErrConnectionClosed)
+	})
+
+	t.Run("no error for other events", func(t *testing.T) {
+		conn, notify, eof := connect(t)
+		defer close(eof)
+		defer func() { _ = conn.Close() }()
+
+		ev := waitConnEvent(t, notify, tarantool.Connected)
+		assert.NoError(t, ev.Err)
+	})
+}

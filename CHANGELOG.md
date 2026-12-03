@@ -22,6 +22,9 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   implementations need to be updated (#614).
 - Add `Connection.InFlight()` method that returns the number of requests
   that are sent through the connection and are not completed yet.
+- Add the `ConnEvent.Err` field: the reason of a `Disconnected` or `Closed`
+  event, such as a network error or `ErrConnectionClosed` for an explicit
+  `Close`.
 
 ### Changed
 

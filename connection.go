@@ -58,6 +58,10 @@ type ConnEvent struct {
 	Conn *Connection
 	Kind ConnEventKind
 	When time.Time
+	// Err is the reason of a Disconnected or Closed event: for example, a
+	// network error or a ClientError with CodeConnectionClosed for an
+	// explicit Close. It is nil for other events.
+	Err error
 }
 
 // A raw watch event.
@@ -617,12 +621,12 @@ func (conn *Connection) closeConnection(neterr error, forever bool) error {
 				go conn.shutdownWatcher.Unregister()
 				conn.shutdownWatcher = nil
 			}
-			conn.notify(Closed)
+			conn.notifyErr(Closed, neterr)
 		}
 	} else {
 		atomic.StoreUint32(&conn.state, connDisconnected)
 		conn.cond.Broadcast()
-		conn.notify(Disconnected)
+		conn.notifyErr(Disconnected, neterr)
 	}
 	var err error
 	if conn.c != nil {
@@ -765,9 +769,13 @@ func (conn *Connection) pinger() {
 }
 
 func (conn *Connection) notify(kind ConnEventKind) {
+	conn.notifyErr(kind, nil)
+}
+
+func (conn *Connection) notifyErr(kind ConnEventKind, err error) {
 	if conn.opts.Notify != nil {
 		select {
-		case conn.opts.Notify <- ConnEvent{Kind: kind, Conn: conn, When: time.Now()}:
+		case conn.opts.Notify <- ConnEvent{Kind: kind, Conn: conn, When: time.Now(), Err: err}:
 		default:
 		}
 	}
