@@ -66,6 +66,13 @@ type connWatchEvent struct {
 	value any
 }
 
+// connectionInfo is published as a unit and never modified after publication.
+type connectionInfo struct {
+	addr     net.Addr
+	greeting Greeting
+	protocol ProtocolInfo
+}
+
 var epoch = time.Now()
 
 // Connection is a handle with a single connection to a Tarantool instance.
@@ -116,11 +123,7 @@ var epoch = time.Now()
 // More on graceful shutdown:
 // https://www.tarantool.io/en/doc/latest/dev_guide/internals/iproto/graceful_shutdown/
 type Connection struct {
-	// addr is an address of the current connection. It is published by
-	// dial() and read without any lock, because a reader must not wait for
-	// a dial attempt to complete (conn.mutex is held for the whole attempt
-	// during a reconnect).
-	addr   atomic.Pointer[net.Addr]
+	info   atomic.Pointer[connectionInfo]
 	dialer Dialer
 	c      Conn
 	mutex  sync.Mutex
@@ -139,9 +142,6 @@ type Connection struct {
 	// race, because the connection has no way to synchronize a plain field
 	// access. Use ServerGreeting() instead.
 	Greeting *Greeting
-	// greeting is the same value as Greeting, published for lock-free reads
-	// by ServerGreeting().
-	greeting atomic.Pointer[Greeting]
 
 	shard      []connShard
 	dirtyShard chan uint32
@@ -153,12 +153,6 @@ type Connection struct {
 
 	lastStreamId atomic.Uint64
 
-	// serverProtocolInfo is the protocol info reported by the server on the
-	// most recent connection. It is published by dial() and read without any
-	// lock, so that a reader never waits for a dial attempt to complete. The
-	// pointed-to value, its Features slice included, is never modified after
-	// the store.
-	serverProtocolInfo atomic.Pointer[ProtocolInfo]
 	// watchMap is a map of key -> chan watchState.
 	watchMap sync.Map
 
@@ -440,11 +434,11 @@ func (conn *Connection) CloseGraceful() error {
 // Addr returns a configured address of Tarantool socket.
 //
 // The address is updated on every (re)connect, so the returned value refers
-// to the most recent connection attempt. The call is lock-free: it never
+// to the last established connection. The call is lock-free: it never
 // waits for an ongoing reconnect to complete.
 func (conn *Connection) Addr() net.Addr {
-	if addr := conn.addr.Load(); addr != nil {
-		return *addr
+	if info := conn.info.Load(); info != nil {
+		return info.addr
 	}
 	return nil
 }
@@ -517,28 +511,15 @@ func (conn *Connection) dial(ctx context.Context) error {
 		return fmt.Errorf("unable to register watch: %w", err)
 	}
 
-	// The address, the greeting and the protocol info are published only for
-	// a connection that is used. They are replaced, never modified in place:
-	// a user may hold a *Greeting or a ProtocolInfo obtained before this
-	// reconnect.
 	addr := c.Addr()
-	conn.addr.Store(&addr)
-	connGreeting := c.Greeting()
-	conn.greeting.Store(&Greeting{
-		Version: connGreeting.Version,
-		Salt:    connGreeting.Salt,
-	})
-	// The deprecated field gets its own copy, so a user who modifies it does
-	// not change what ServerGreeting returns.
-	conn.Greeting = &Greeting{
-		Version: connGreeting.Version,
-		Salt:    connGreeting.Salt,
-	}
-	conn.serverProtocolInfo.Store(&info)
+	greeting := c.Greeting()
+	metadata := &connectionInfo{addr: addr, greeting: greeting, protocol: info}
 
-	// Only if connected and fully initialized.
 	conn.lockShards()
 	conn.c = c
+	// Keep the writable legacy field separate from the immutable snapshot.
+	conn.Greeting = &greeting
+	conn.info.Store(metadata)
 	atomic.StoreUint32(&conn.state, connConnected)
 	conn.cond.Broadcast()
 	conn.unlockShards()
@@ -1652,8 +1633,8 @@ func (conn *Connection) ProtocolInfo() ProtocolInfo {
 // returned value shares the Features slice with the stored one, so callers
 // must not modify it. Use ProtocolInfo() to hand the info to a user.
 func (conn *Connection) protocolInfo() ProtocolInfo {
-	if info := conn.serverProtocolInfo.Load(); info != nil {
-		return *info
+	if info := conn.info.Load(); info != nil {
+		return info.protocol
 	}
 	return ProtocolInfo{}
 }
@@ -1667,8 +1648,8 @@ func (conn *Connection) protocolInfo() ProtocolInfo {
 //
 // Since 3.1.0.
 func (conn *Connection) ServerGreeting() Greeting {
-	if greeting := conn.greeting.Load(); greeting != nil {
-		return *greeting
+	if info := conn.info.Load(); info != nil {
+		return info.greeting
 	}
 	return Greeting{}
 }
