@@ -96,7 +96,8 @@ type mockIoConn struct {
 	// Greeting()/ProtocolInfo() calls count.
 	greetingCnt, infoCnt int
 	// Value for Greeting().
-	greeting tarantool.Greeting
+	greeting   tarantool.Greeting
+	onGreeting func()
 	// Value for ProtocolInfo().
 	info tarantool.ProtocolInfo
 	// Sleeps for flushWait and returns flushErr in Flush().
@@ -157,6 +158,9 @@ func (m *mockIoConn) Close() error {
 
 func (m *mockIoConn) Greeting() tarantool.Greeting {
 	m.greetingCnt++
+	if m.onGreeting != nil {
+		m.onGreeting()
+	}
 	return m.greeting
 }
 
@@ -335,7 +339,7 @@ func TestConn_Addr_race_on_reconnect(t *testing.T) {
 	require.NotNil(t, conn)
 	defer func() { _ = conn.Close() }()
 
-	// Concurrently call Addr() while reconnects write conn.addr in the
+	// Concurrently call Addr() while reconnects update the address in the
 	// background.
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -387,16 +391,21 @@ func TestConn_Addr_doesNotBlockOnDial(t *testing.T) {
 				// This connection breaks immediately, which starts
 				// exactly one reconnect.
 				conn.addr = stubAddr{str: "addr1"}
+				conn.greeting.Version = "first"
+				conn.info.Version = 1
 				conn.readWgDelay = noWgWait
 				conn.writeWgDelay = noWgWait
 				conn.wgDoneOnClose = false
 			case 2:
-				// Park the redial inside Dial(), where conn.mutex is
-				// held. The connection handed out afterwards blocks in
-				// Read() until Close(), so there is no third dial.
+				// The new address is available but the greeting isn't.
+				// Readers must still see the previous socket's metadata.
 				conn.addr = stubAddr{str: "addr2"}
-				close(parked)
-				<-release
+				conn.greeting.Version = "second"
+				conn.info.Version = 2
+				conn.onGreeting = func() {
+					close(parked)
+					<-release
+				}
 			}
 		},
 	}
@@ -435,8 +444,14 @@ func TestConn_Addr_doesNotBlockOnDial(t *testing.T) {
 		t.Fatal("Addr() blocked while a dial was in progress")
 	}
 
-	assert.Equal(t, uint32(2), dialCount.Load(),
-		"expected exactly one reconnect, parked in Dial()")
+	assert.Equal(t, "first", conn.ServerGreeting().Version)
+	assert.Equal(t, tarantool.ProtocolVersion(1), conn.ProtocolInfo().Version)
+	releaseOnce()
+	require.Eventually(t, conn.ConnectedNow, time.Second, time.Millisecond)
+	assert.Equal(t, "addr2", conn.Addr().String())
+	assert.Equal(t, "second", conn.ServerGreeting().Version)
+	assert.Equal(t, tarantool.ProtocolVersion(2), conn.ProtocolInfo().Version)
+	assert.Equal(t, uint32(2), dialCount.Load())
 }
 
 func TestConn_Greeting(t *testing.T) {
