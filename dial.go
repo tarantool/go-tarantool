@@ -234,10 +234,21 @@ type fdDialer struct {
 }
 
 func (d fdDialer) Dial(ctx context.Context, opts DialOpts) (Conn, error) {
-	file := os.NewFile(d.fd, "")
-	c, err := net.FileConn(file)
+	// os.NewFile owns its descriptor. Wrap a private copy so neither Close
+	// nor a finalizer can close the caller's socket.
+	fd, err := dupSocketFD(d.fd)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial: %w", err)
+	}
+	file := os.NewFile(fd, "")
+	c, err := net.FileConn(file)
+	closeErr := file.Close()
+	if err != nil {
+		return nil, fmt.Errorf("failed to dial: %w", err)
+	}
+	if closeErr != nil {
+		_ = c.Close()
+		return nil, fmt.Errorf("failed to close temporary socket descriptor: %w", closeErr)
 	}
 
 	conn := new(tntConn)
@@ -252,7 +263,8 @@ func (d fdDialer) Dial(ctx context.Context, opts DialOpts) (Conn, error) {
 
 // FdDialer allows using an existing socket fd for connection.
 type FdDialer struct {
-	// Fd is a socket file descriptor.
+	// Fd is a socket file descriptor owned by the caller. Keep it open for
+	// as long as the dialer may be used, including reconnects.
 	Fd uintptr
 	// RequiredProtocol contains minimal protocol version and
 	// list of protocol features that should be supported by

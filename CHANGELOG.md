@@ -53,6 +53,8 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
 * A data race on the server protocol info and greeting, rewritten on every
   reconnect while `ProtocolInfo()`, `NewWatcher()`, `SetSchema()` and
   `ConnectionPool` read them without synchronization.
+* `FdDialer` could close the caller's socket descriptor during garbage
+  collection, causing later dials to fail with `bad file descriptor`.
 * With `RLimitWait`, reconnect and `Close()` could hang if the internal
   `box.shutdown` subscription waited for a rate limit slot or for another
   subscription to the same key.

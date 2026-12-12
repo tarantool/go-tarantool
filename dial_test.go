@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -980,15 +981,6 @@ func TestFdDialer_Dial(t *testing.T) {
 			require.NoError(t, err)
 			defer func() { _ = sock.Close() }()
 
-			// It seems that the file descriptor is not always fully ready
-			// after the connection is created. These lines help to avoid the
-			// "bad file descriptor" errors.
-			//
-			// We already tried to use the SyscallConn(), but it has the same
-			// issue.
-			time.Sleep(time.Millisecond)
-			_ = sock.(*net.TCPConn).SetLinger(0)
-
 			f, err := sock.(*net.TCPConn).File()
 			require.NoError(t, err)
 			defer func() { _ = f.Close() }()
@@ -1001,6 +993,38 @@ func TestFdDialer_Dial(t *testing.T) {
 	}
 }
 
+// Each dial must borrow the socket without taking ownership of the caller's
+// descriptor, even when the previous dial's temporary file is collected.
+func TestFdDialer_Redial(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = l.Close() }()
+	sock, err := net.Dial("tcp", l.Addr().String())
+	require.NoError(t, err)
+	defer func() { _ = sock.Close() }()
+	peer, err := l.Accept()
+	require.NoError(t, err)
+	defer func() { _ = peer.Close() }()
+	f, err := sock.(*net.TCPConn).File()
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+
+	dialer := tarantool.FdDialer{Fd: f.Fd()}
+	for range 2 {
+		runtime.GC()
+		runtime.GC()
+		_, err = peer.Write(testDialVersion[:])
+		require.NoError(t, err)
+		_, err = peer.Write(testDialSalt[:])
+		require.NoError(t, err)
+		_, err = peer.Write(idResponse)
+		require.NoError(t, err)
+		conn, err := dialer.Dial(t.Context(), tarantool.DialOpts{IoTimeout: time.Second})
+		require.NoError(t, err)
+		require.NoError(t, conn.Close())
+	}
+}
+
 func TestFdDialer_Dial_requirements(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -1010,15 +1034,6 @@ func TestFdDialer_Dial_requirements(t *testing.T) {
 	sock, err := net.Dial("tcp", addr)
 	require.NoError(t, err)
 	defer func() { _ = sock.Close() }()
-
-	// It seems that the file descriptor is not always fully ready after the
-	// connection is created. These lines help to avoid the
-	// "bad file descriptor" errors.
-	//
-	// We already tried to use the SyscallConn(), but it has the same
-	// issue.
-	time.Sleep(time.Millisecond)
-	_ = sock.(*net.TCPConn).SetLinger(0)
 
 	f, err := sock.(*net.TCPConn).File()
 	require.NoError(t, err)

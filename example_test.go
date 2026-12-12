@@ -1563,11 +1563,13 @@ func ExampleFdDialer() {
 		fmt.Printf("can't establish connection: %v\n", err)
 		return
 	}
+	defer func() { _ = c.Close() }()
 	f, err := c.(*net.TCPConn).File()
 	if err != nil {
 		fmt.Printf("unexpected error: %v\n", err)
 		return
 	}
+	defer func() { _ = f.Close() }()
 	dialer := tarantool.FdDialer{
 		Fd: f.Fd(),
 	}
@@ -1577,6 +1579,7 @@ func ExampleFdDialer() {
 		fmt.Printf("connect error: %v\n", err)
 		return
 	}
+	defer func() { _ = conn.Close() }()
 	_, err = conn.Do(tarantool.NewPingRequest()).Get()
 	fmt.Println(err)
 	// Output:
