@@ -32,9 +32,10 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
 
 ### Changed
 
-* `FdDialer` returns `errors.ErrUnsupported` on Windows. Use `FileDialer`
-  instead. On WASI Preview 1, `FdDialer` takes ownership of the inherited
-  descriptor for a single dial. Disable reconnect and do not reuse the fd.
+* `FdDialer` supports Unix and WASI Preview 1. On WASI it takes ownership
+  of the inherited descriptor for a single dial. Disable reconnect and do
+  not reuse the fd. On Windows and Plan 9, `FdDialer` now returns
+  `errors.ErrUnsupported`. On Windows, use `FileDialer` with Go 1.25+.
 * `Future.Release()` is a no-op for a future whose request has not completed
   yet. Releasing such a future recycled an object that was still linked into
   the list of pending requests, which lost the request and made

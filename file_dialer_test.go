@@ -1,4 +1,4 @@
-//go:build !windows || go1.25
+//go:build unix || (windows && go1.25)
 
 package tarantool_test
 
