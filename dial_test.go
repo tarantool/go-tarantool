@@ -434,19 +434,27 @@ func TestConn_Addr_doesNotBlockOnDial(t *testing.T) {
 		t.Fatal("the second dial did not start")
 	}
 
-	addr := make(chan string, 1)
-	go func() { addr <- conn.Addr().String() }()
+	type metadata struct {
+		addr     string
+		greeting string
+		protocol tarantool.ProtocolVersion
+	}
+	result := make(chan metadata, 1)
+	go func() {
+		result <- metadata{
+			addr:     conn.Addr().String(),
+			greeting: conn.ServerGreeting().Version,
+			protocol: conn.ProtocolInfo().Version,
+		}
+	}()
 
 	select {
-	case got := <-addr:
-		assert.Equal(t, "addr1", got,
-			"Addr() must report the address of the last established connection")
+	case got := <-result:
+		assert.Equal(t, metadata{addr: "addr1", greeting: "first", protocol: 1}, got)
 	case <-time.After(time.Second):
-		t.Fatal("Addr() blocked while a dial was in progress")
+		t.Fatal("metadata access blocked while a dial was in progress")
 	}
 
-	assert.Equal(t, "first", conn.ServerGreeting().Version)
-	assert.Equal(t, tarantool.ProtocolVersion(1), conn.ProtocolInfo().Version)
 	releaseOnce()
 	require.Eventually(t, conn.ConnectedNow, time.Second, time.Millisecond)
 	assert.Equal(t, "addr2", conn.Addr().String())
