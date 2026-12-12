@@ -258,13 +258,16 @@ func TestConnect_ClosedRightAfterHandshake(t *testing.T) {
 		cancel()
 
 		require.NoError(t, err)
-		require.NoError(t, conn.Close())
-
-		var kinds []tarantool.ConnEventKind
-		for len(notify) > 0 {
-			kinds = append(kinds, (<-notify).Kind)
+		for _, want := range []tarantool.ConnEventKind{tarantool.Connected, tarantool.Closed} {
+			select {
+			case event := <-notify:
+				assert.Equal(t, want, event.Kind)
+			case <-time.After(time.Second):
+				_ = conn.Close()
+				t.Fatalf("missing connection event %d", want)
+			}
 		}
-		require.Equal(t, []tarantool.ConnEventKind{tarantool.Connected, tarantool.Closed}, kinds)
+		require.NoError(t, conn.Close())
 	}
 }
 

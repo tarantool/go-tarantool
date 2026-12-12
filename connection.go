@@ -545,30 +545,26 @@ func (conn *Connection) dial(ctx context.Context) error {
 	go conn.writer(c, c)
 	go conn.reader(c, c)
 
-	// Subscribe shutdown event to process graceful shutdown. It has to
-	// happen after the connection is published, because the watch request
-	// is sent over that very connection.
 	if conn.shutdownWatcher == nil &&
 		isFeatureInSlice(iproto.IPROTO_FEATURE_WATCHERS, info.Features) {
-		watcher, werr := conn.newWatcherImpl(shutdownEventKey, shutdownEventCallback)
-		if werr != nil {
-			// The connection itself is fine and already usable, so the dial
-			// must not fail here: returning an error would leave conn.c set,
-			// the reader and the writer running and the state connected,
-			// while the caller reports a failure and never notifies
-			// Connected. Only graceful shutdown support is lost, and the
-			// next reconnect retries the registration, because
-			// shutdownWatcher is still nil.
-			conn.logger.Warn(LogMsgShutdownWatcherFailed,
-				slog.Any(LogKeyError, werr),
-				slog.String(LogKeyAddress, conn.addrString()),
-			)
-		} else {
-			conn.shutdownWatcher = watcher
-		}
+		conn.registerShutdownWatcher()
 	}
 
 	return nil
+}
+
+// The socket is already published. A failed subscription only disables
+// graceful shutdown until the next reconnect, which retries registration.
+func (conn *Connection) registerShutdownWatcher() {
+	watcher, err := conn.newWatcherImpl(shutdownEventKey, shutdownEventCallback, true)
+	if err != nil {
+		conn.logger.Warn(LogMsgShutdownWatcherFailed,
+			slog.Any(LogKeyError, err),
+			slog.String(LogKeyAddress, conn.addrString()),
+		)
+		return
+	}
+	conn.shutdownWatcher = watcher
 }
 
 func pack(h *smallWBuf, enc *msgpack.Encoder, reqid uint32,
@@ -1030,10 +1026,10 @@ func (conn *Connection) eventer(events <-chan connWatchEvent) {
 	}
 }
 
-func (conn *Connection) newFuture(req Request) *future {
+func (conn *Connection) newFuture(req Request, action RLimitAction) *future {
 	ctx := req.Ctx()
 	fut := newFuture(req)
-	if conn.rlimit != nil && conn.opts.RLimitAction == RLimitDrop {
+	if conn.rlimit != nil && action == RLimitDrop {
 		select {
 		case conn.rlimit <- struct{}{}:
 		default:
@@ -1085,7 +1081,7 @@ func (conn *Connection) newFuture(req Request) *future {
 		}
 	}
 	shard.rmut.Unlock()
-	if conn.rlimit != nil && conn.opts.RLimitAction == RLimitWait {
+	if conn.rlimit != nil && action == RLimitWait {
 		select {
 		case conn.rlimit <- struct{}{}:
 		default:
@@ -1136,10 +1132,10 @@ func (conn *Connection) decrementRequestCnt() {
 	}
 }
 
-func (conn *Connection) send(req Request, streamId uint64) *future {
+func (conn *Connection) send(req Request, streamId uint64, action RLimitAction) *future {
 	conn.incrementRequestCnt()
 
-	fut := conn.newFuture(req)
+	fut := conn.newFuture(req, action)
 
 	if fut.isFinished() {
 		conn.decrementRequestCnt()
@@ -1347,7 +1343,7 @@ func (conn *Connection) Do(req Request) Future {
 			return fut
 		}
 	}
-	return conn.send(req, ignoreStreamId)
+	return conn.send(req, ignoreStreamId, conn.opts.RLimitAction)
 }
 
 // ConfiguredTimeout returns a timeout from connection config.
@@ -1441,7 +1437,9 @@ func (w *connWatcher) Unregister() {
 
 // subscribeWatchChannel returns an existing one or a new watch state channel
 // for the key. It also increases a counter of active watchers for the channel.
-func subscribeWatchChannel(conn *Connection, key string) (chan watchState, error) {
+// During dial, waiting for a slot or another subscriber can deadlock: the
+// reader needs conn.mutex to fail pending requests and free their slots.
+func subscribeWatchChannel(conn *Connection, key string, duringDial bool) (chan watchState, error) {
 	var st chan watchState
 
 	for st == nil {
@@ -1458,7 +1456,12 @@ func subscribeWatchChannel(conn *Connection, key string) (chan watchState, error
 			st <- state
 
 			if val, loaded := conn.watchMap.LoadOrStore(key, st); !loaded {
-				if _, err := conn.Do(newWatchRequest(key)).Get(); err != nil {
+				action := conn.opts.RLimitAction
+				if duringDial {
+					action = RLimitDrop
+				}
+				fut := conn.send(newWatchRequest(key), ignoreStreamId, action)
+				if _, err := fut.Get(); err != nil {
 					conn.watchMap.Delete(key)
 					close(state.unready)
 					return nil, err
@@ -1488,6 +1491,9 @@ func subscribeWatchChannel(conn *Connection, key string) (chan watchState, error
 		st <- state
 
 		if state.unready != nil {
+			if duringDial {
+				return nil, errors.New("watch subscription change in progress")
+			}
 			// Wait for an update and retry.
 			<-state.unready
 			st = nil
@@ -1545,11 +1551,12 @@ func (conn *Connection) NewWatcher(key string, callback WatchCallback) (Watcher,
 		return nil, err
 	}
 
-	return conn.newWatcherImpl(key, callback)
+	return conn.newWatcherImpl(key, callback, false)
 }
 
-func (conn *Connection) newWatcherImpl(key string, callback WatchCallback) (Watcher, error) {
-	st, err := subscribeWatchChannel(conn, key)
+func (conn *Connection) newWatcherImpl(key string, callback WatchCallback,
+	duringDial bool) (Watcher, error) {
+	st, err := subscribeWatchChannel(conn, key, duringDial)
 	if err != nil {
 		return nil, err
 	}

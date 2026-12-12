@@ -53,6 +53,9 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
 * A data race on the server protocol info and greeting, rewritten on every
   reconnect while `ProtocolInfo()`, `NewWatcher()`, `SetSchema()` and
   `ConnectionPool` read them without synchronization.
+* With `RLimitWait`, reconnect and `Close()` could hang if the internal
+  `box.shutdown` subscription waited for a rate limit slot or for another
+  subscription to the same key.
 * A failure to subscribe to the `box.shutdown` event no longer fails a dial
   and no longer leaves the connection connected without a `Connected`
   notification; the failure is logged and the subscription is retried on the
