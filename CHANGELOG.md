@@ -23,6 +23,8 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
 - Support `crud.atomic_batch` request.
 - Support `crud.locate` request.
 - Support `crud.storage_call` and `crud.storage_call_many` requests.
+* `FileDialer` connects over an existing socket file without taking ownership
+  of it. On Windows this requires Go 1.25 or newer.
 * `Connection.ServerGreeting()` returns the greeting of the current
   connection without a data race. The `Connection.Greeting` field is
   deprecated: a plain field read cannot be synchronized with the reconnect
@@ -30,6 +32,9 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
 
 ### Changed
 
+* `FdDialer` returns `errors.ErrUnsupported` on Windows. Use `FileDialer`
+  instead. On WASI Preview 1, `FdDialer` takes ownership of the inherited
+  descriptor for a single dial. Disable reconnect and do not reuse the fd.
 * `Future.Release()` is a no-op for a future whose request has not completed
   yet. Releasing such a future recycled an object that was still linked into
   the list of pending requests, which lost the request and made

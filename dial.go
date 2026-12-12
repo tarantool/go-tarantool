@@ -149,21 +149,22 @@ type netDialer struct {
 }
 
 func (d netDialer) Dial(ctx context.Context, opts DialOpts) (Conn, error) {
-	var err error
-	conn := new(tntConn)
-
 	network, address := parseAddress(d.address)
 	dialer := net.Dialer{}
-	conn.net, err = dialer.DialContext(ctx, network, address)
+	c, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial: %w", err)
 	}
+	return newSocketConn(c, opts), nil
+}
 
-	dc := &deadlineIO{to: opts.IoTimeout, c: conn.net}
-	conn.reader = bufio.NewReaderSize(dc, bufSize)
-	conn.writer = bufio.NewWriterSize(dc, bufSize)
-
-	return conn, nil
+func newSocketConn(c net.Conn, opts DialOpts) *tntConn {
+	dc := &deadlineIO{to: opts.IoTimeout, c: c}
+	return &tntConn{
+		net:    c,
+		reader: bufio.NewReaderSize(dc, bufSize),
+		writer: bufio.NewWriterSize(dc, bufSize),
+	}
 }
 
 // NetDialer is a basic Dialer implementation.
@@ -229,18 +230,51 @@ func (c *fdConn) RemoteAddr() net.Addr {
 	return c.Addr
 }
 
+type fileDialer struct {
+	file *os.File
+}
+
+func (d fileDialer) Dial(ctx context.Context, opts DialOpts) (Conn, error) {
+	if d.file == nil {
+		return nil, errors.New("failed to dial: nil socket file")
+	}
+	c, err := net.FileConn(d.file)
+	if err != nil {
+		return nil, fmt.Errorf("failed to dial: %w", err)
+	}
+	return newSocketConn(c, opts), nil
+}
+
+// FileDialer uses an already connected socket, for example a file returned by
+// [net.TCPConn.File]. It reads the Tarantool greeting and negotiates the
+// protocol without authentication. Use Reconnect == 0: a second dial cannot
+// establish a fresh session on the same stream. Windows requires Go 1.25+.
+type FileDialer struct {
+	// File remains owned by the caller, even if Dial fails. Do not use it
+	// for I/O while the connection is in use.
+	File *os.File
+	// RequiredProtocolInfo specifies the minimum version and required features.
+	RequiredProtocolInfo ProtocolInfo
+}
+
+// Dial creates a connection using [net.FileConn] without closing File.
+func (d FileDialer) Dial(ctx context.Context, opts DialOpts) (Conn, error) {
+	dialer := ProtocolDialer{
+		Dialer:               GreetingDialer{Dialer: fileDialer{file: d.File}},
+		RequiredProtocolInfo: d.RequiredProtocolInfo,
+	}
+	return dialer.Dial(ctx, opts)
+}
+
 type fdDialer struct {
 	fd uintptr
 }
 
 func (d fdDialer) Dial(ctx context.Context, opts DialOpts) (Conn, error) {
-	// os.NewFile owns its descriptor. Wrap a private copy so neither Close
-	// nor a finalizer can close the caller's socket.
-	fd, err := dupSocketFD(d.fd)
+	file, err := socketFile(d.fd)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial: %w", err)
 	}
-	file := os.NewFile(fd, "")
 	c, err := net.FileConn(file)
 	closeErr := file.Close()
 	if err != nil {
@@ -250,21 +284,17 @@ func (d fdDialer) Dial(ctx context.Context, opts DialOpts) (Conn, error) {
 		_ = c.Close()
 		return nil, fmt.Errorf("failed to close temporary socket descriptor: %w", closeErr)
 	}
-
-	conn := new(tntConn)
-	conn.net = &fdConn{Conn: c, Addr: fdAddr{Fd: d.fd}}
-
-	dc := &deadlineIO{to: opts.IoTimeout, c: conn.net}
-	conn.reader = bufio.NewReaderSize(dc, bufSize)
-	conn.writer = bufio.NewWriterSize(dc, bufSize)
-
-	return conn, nil
+	return newSocketConn(&fdConn{Conn: c, Addr: fdAddr{Fd: d.fd}}, opts), nil
 }
 
-// FdDialer allows using an existing socket fd for connection.
+// FdDialer uses an inherited socket descriptor. Use Reconnect == 0: redialing
+// the same stream does not establish a fresh Tarantool session. If you have
+// an *os.File, use [FileDialer] instead. On Windows, use [FileDialer] with
+// Go 1.25 or newer; raw socket descriptors are not supported.
 type FdDialer struct {
-	// Fd is a socket file descriptor owned by the caller. Keep it open for
-	// as long as the dialer may be used, including reconnects.
+	// On Unix and Plan 9, the caller owns Fd and must keep it open during Dial.
+	// On WASI Preview 1, Dial takes ownership even on failure. Never close
+	// or reuse that descriptor: its number may have been reassigned.
 	Fd uintptr
 	// RequiredProtocol contains minimal protocol version and
 	// list of protocol features that should be supported by

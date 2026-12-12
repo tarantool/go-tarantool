@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -951,7 +952,25 @@ func TestNetDialer_Dial_requirements(t *testing.T) {
 	require.Contains(t, err.Error(), "invalid server protocol")
 }
 
+func TestFileDialer_InvalidFile(t *testing.T) {
+	var d tarantool.FileDialer
+	_, err := d.Dial(t.Context(), tarantool.DialOpts{})
+	require.Error(t, err)
+	file, err := os.Open(os.DevNull)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	d.File = file
+	_, err = d.Dial(t.Context(), tarantool.DialOpts{})
+	require.Error(t, err)
+}
+
 func TestFdDialer_Dial(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		_, err := (tarantool.FdDialer{}).Dial(t.Context(), tarantool.DialOpts{})
+		require.ErrorIs(t, err, errors.ErrUnsupported)
+		require.ErrorContains(t, err, "FileDialer")
+		return
+	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer func() { _ = l.Close() }()
@@ -1004,6 +1023,9 @@ func TestFdDialer_Dial(t *testing.T) {
 // Each dial must borrow the socket without taking ownership of the caller's
 // descriptor, even when the previous dial's temporary file is collected.
 func TestFdDialer_Redial(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "wasip1" {
+		t.Skip("raw descriptors cannot be borrowed on this platform")
+	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer func() { _ = l.Close() }()
@@ -1034,6 +1056,9 @@ func TestFdDialer_Redial(t *testing.T) {
 }
 
 func TestFdDialer_Dial_requirements(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("raw socket descriptors are unsupported on Windows")
+	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer func() { _ = l.Close() }()

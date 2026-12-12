@@ -1,14 +1,12 @@
 package tarantool
 
-import "syscall"
+import (
+	"errors"
+	"fmt"
+	"os"
+)
 
-func dupSocketFD(fd uintptr) (uintptr, error) {
-	proc, err := syscall.GetCurrentProcess()
-	if err != nil {
-		return 0, err
-	}
-	var dup syscall.Handle
-	err = syscall.DuplicateHandle(proc, syscall.Handle(fd), proc, &dup, 0, false,
-		syscall.DUPLICATE_SAME_ACCESS)
-	return uintptr(dup), err
+func socketFile(_ uintptr) (*os.File, error) {
+	return nil, fmt.Errorf("raw socket descriptors on Windows: %w; use FileDialer with Go 1.25+",
+		errors.ErrUnsupported)
 }
