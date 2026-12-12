@@ -28,25 +28,21 @@ jobs:
       - name: Clone the connector
         uses: actions/checkout@v6
 
-      - name: Setup tt
-        run: |
-          curl -L https://tarantool.io/release/3/installer.sh | sudo bash
-          sudo apt install -y tt
-
-      - name: Setup tt environment
-        run: tt init
-
-      - name: Setup Tarantool ${{ inputs.tarantool-version }}
-        if: inputs.tarantool-version != 'master'
+      - name: Setup Tarantool and tt
         uses: tarantool/setup-tarantool@v4
         with:
-          tarantool-version: ${{ inputs.tarantool-version }}
+          # The action needs a release to install tt, which builds master below.
+          tarantool-version: ${{ inputs.tarantool-version == 'master' && '3' || inputs.tarantool-version }}
+          # tt 3 only supports Tarantool 3 and newer.
+          tt-version: >-
+            ${{ (startsWith(inputs.tarantool-version, '1.') ||
+                 startsWith(inputs.tarantool-version, '2.')) && '2' || '3' }}
 
       - name: Get Tarantool master commit
         if: inputs.tarantool-version == 'master'
         run: |
-          commit_hash=$(git ls-remote https://github.com/tarantool/tarantool.git --branch master | head -c 8)
-          echo "LATEST_COMMIT=${commit_hash}" >> $GITHUB_ENV
+          commit=$(git ls-remote --exit-code https://github.com/tarantool/tarantool.git refs/heads/master | cut -f1)
+          echo "LATEST_COMMIT=$commit" >> "$GITHUB_ENV"
         shell: bash
 
       - name: Cache Tarantool master
@@ -54,19 +50,18 @@ jobs:
         id: cache-latest
         uses: actions/cache@v5
         with:
-          path: |
-            ${{ github.workspace }}/bin
-            ${{ github.workspace }}/include
-          key: cache-latest-${{ env.LATEST_COMMIT }}
+          path: .tarantool
+          key: tarantool-tt3-${{ env.LATEST_COMMIT }}
 
       - name: Setup Tarantool master
         if: inputs.tarantool-version == 'master' && steps.cache-latest.outputs.cache-hit != 'true'
-        run: |
-          sudo tt install tarantool master
+        run: tt binary install tarantool "$LATEST_COMMIT"
 
       - name: Add Tarantool master to PATH
         if: inputs.tarantool-version == 'master'
-        run: echo "${GITHUB_WORKSPACE}/bin" >> $GITHUB_PATH
+        run: |
+          test -x "$GITHUB_WORKSPACE/.tarantool/bin/tarantool"
+          echo "$GITHUB_WORKSPACE/.tarantool/bin" >> "$GITHUB_PATH"
 
       - name: Setup golang for the connector and tests
         uses: actions/setup-go@v6

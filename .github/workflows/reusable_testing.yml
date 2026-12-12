@@ -28,21 +28,13 @@ jobs:
         # dependencies when migrating to other OS version.
         run: sudo dpkg -i tarantool*.deb
 
-      - name: Get the tarantool version
-        run: |
-          TNT_VERSION=$(tarantool --version | grep -e '^Tarantool')
-          echo "TNT_VERSION=$TNT_VERSION" >> $GITHUB_ENV
-
       - name: Setup golang for connector and tests
         uses: actions/setup-go@v6
         with:
           go-version: '1.24'
 
       - name: Setup tt
-        run: |
-          curl -L https://tarantool.io/release/3/installer.sh | sudo bash
-          sudo apt install -y tt
-          tt version
+        run: bash .github/setup-tt.sh
 
       - name: Install test dependencies
         run: make deps
