@@ -76,6 +76,9 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   cancelled context) leaked its rate limit slot, so after `Opts.RateLimit`
   such requests every request failed with `CodeRateLimited`, even after a
   successful reconnect.
+* A reconnect that completed requests waiting for a rate limit token with
+  `RLimitAction: RLimitWait` took the tokens of other requests or, with none
+  left, hung the connection forever.
 * `test_helpers.RestartTarantool()` panicked instead of returning an error
   when the instance failed to start again.
 

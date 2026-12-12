@@ -2,6 +2,7 @@ package tarantool
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -85,4 +86,89 @@ func TestConnection_rateLimit_tokenReleasedOnCancelledContext(t *testing.T) {
 		"a request with a done context must not hold a rate limit token")
 	assert.Equal(t, int64(0), conn.requestCnt.Load(),
 		"a request with a done context must not be counted as active")
+}
+
+// TestConnection_rateLimit_waitingRequestsCompletedByReconnect verifies that
+// a reconnect completes the requests that wait for a rate limit token, and
+// that every token is given back.
+//
+// With RLimitWait a request takes its token after it is added to a request
+// list, so a reconnect may complete it before it gets the token. markDone()
+// used to give a token back for every completed request: it took the token of
+// another request or, with no token left, blocked forever while it held the
+// locks of the shards, and the connection hung.
+func TestConnection_rateLimit_waitingRequestsCompletedByReconnect(t *testing.T) {
+	const (
+		rateLimit = 2
+		requests  = 40
+		rounds    = 20
+	)
+
+	for round := range rounds {
+		dialer := &stubDialer{}
+		conn, err := Connect(t.Context(), dialer, Opts{
+			Timeout:      1000 * time.Second, // Avoid pings.
+			Reconnect:    time.Millisecond,
+			SkipSchema:   true,
+			Concurrency:  4,
+			RateLimit:    rateLimit,
+			RLimitAction: RLimitWait,
+		})
+		require.NoError(t, err)
+
+		var wg sync.WaitGroup
+		for range requests {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				// The connection answers nothing, so every request is
+				// completed by the reconnect below.
+				_, _ = conn.Do(NewPingRequest()).Get()
+			}()
+		}
+		// Every request has to reach a request list of the first
+		// connection: a request sent after the reconnect waits for a
+		// response that never comes.
+		require.Eventually(t, func() bool { return allLinkedFutures(conn) == requests },
+			5*time.Second, time.Millisecond, "the requests did not reach the request lists")
+
+		close(dialer.conn(1).gate)
+
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("round %d: the requests were not completed by the reconnect", round)
+		}
+
+		require.NoError(t, conn.Close())
+		assert.Emptyf(t, conn.rlimit, "round %d: a rate limit token is not given back", round)
+		assert.Equalf(t, int64(0), conn.requestCnt.Load(),
+			"round %d: a request is still counted as active", round)
+	}
+}
+
+// allLinkedFutures counts the futures in the request lists of all the shards
+// of the connection.
+func allLinkedFutures(conn *Connection) int {
+	n := 0
+	for i := range conn.shard {
+		shard := &conn.shard[i]
+		shard.rmut.Lock()
+		for _, requests := range []*[requestsMap]futureList{
+			&shard.requests, &shard.requestsWithCtx,
+		} {
+			for pos := range requests {
+				for fut := requests[pos].first; fut != nil; fut = fut.next {
+					n++
+				}
+			}
+		}
+		shard.rmut.Unlock()
+	}
+	return n
 }

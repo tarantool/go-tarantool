@@ -42,8 +42,7 @@ func linkedFutures(conn *Connection) int {
 // The window is normally a few nanoseconds wide, so the test widens it with
 // RLimitWait: a request that is already in a request list parks in newFuture()
 // waiting for a rate limit token, and the reconnect completes it while it
-// waits. A single shard keeps the completion order equal to the send order,
-// which is what keeps the parked senders and markDone() in step.
+// waits.
 func TestConnection_requestCnt_balancedWhenReconnectCompletesRequest(t *testing.T) {
 	const rateLimit = 2
 	const parked = 16
@@ -72,13 +71,12 @@ func TestConnection_requestCnt_balancedWhenReconnectCompletesRequest(t *testing.
 			_, _ = conn.Do(NewPingRequest()).Get()
 		}()
 
-		// Requests have to reach the request list one by one: the first
-		// rateLimit of them take the rate limit tokens, the rest park in
-		// newFuture() in the same order.
+		// Every request has to reach the request list of the first
+		// connection: a request sent after the reconnect waits for a
+		// response that never comes.
 		require.Eventuallyf(t, func() bool {
 			return linkedFutures(conn) == i+1
 		}, time.Second, time.Millisecond, "request %d did not reach the request list", i)
-		time.Sleep(2 * time.Millisecond)
 	}
 
 	// Break the connection. The reader fails, and the reconnect completes

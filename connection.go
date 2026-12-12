@@ -239,8 +239,9 @@ func (list *futureList) clear(err error, conn *Connection) {
 		if fut == nil {
 			return
 		}
+		rlimited := fut.takeRateLimit()
 		fut.setError(err)
-		conn.markDone()
+		conn.markDone(rlimited)
 	}
 }
 
@@ -457,8 +458,9 @@ func (conn *Connection) Handle() any {
 
 func (conn *Connection) cancelFuture(fut *future, err error) {
 	if fut = conn.fetchFuture(fut.requestId); fut != nil {
+		rlimited := fut.takeRateLimit()
 		fut.setError(err)
-		conn.markDone()
+		conn.markDone(rlimited)
 	}
 }
 
@@ -913,11 +915,12 @@ func (conn *Connection) reader(r io.Reader, c Conn) {
 				continue
 			}
 
+			rlimited := fut.takeRateLimit()
 			if err := fut.setResponse(r.header, &r.buf); err != nil {
 				r.buf.Release()
 				fut.setError(fmt.Errorf("failed to set response: %w", err))
 			}
-			conn.markDone()
+			conn.markDone(rlimited)
 		}
 	}()
 
@@ -1025,6 +1028,7 @@ func (conn *Connection) newFuture(req Request, action RLimitAction) (fut *future
 		select {
 		case conn.rlimit <- struct{}{}:
 			rlimited = true
+			fut.rlimit.Store(rlimitHeld)
 		default:
 			fut.err = newClientError(
 				CodeRateLimited,
@@ -1085,10 +1089,12 @@ func (conn *Connection) newFuture(req Request, action RLimitAction) (fut *future
 	if conn.rlimit != nil && action == RLimitWait {
 		select {
 		case conn.rlimit <- struct{}{}:
+			conn.holdRateLimit(fut)
 		default:
 			runtime.Gosched()
 			select {
 			case conn.rlimit <- struct{}{}:
+				conn.holdRateLimit(fut)
 			case <-fut.WaitChan():
 				if fut.err == nil {
 					panic("fut.done is closed, but err is nil")
@@ -1097,6 +1103,15 @@ func (conn *Connection) newFuture(req Request, action RLimitAction) (fut *future
 		}
 	}
 	return fut, true
+}
+
+// holdRateLimit passes the rate limit token that the sender has just taken
+// to the linked future. If the future has been completed meanwhile, nobody
+// gives the token back for it, so it is given back here.
+func (conn *Connection) holdRateLimit(fut *future) {
+	if !fut.rlimit.CompareAndSwap(rlimitNone, rlimitHeld) {
+		<-conn.rlimit
+	}
 }
 
 func (conn *Connection) startContextWatchdog(ctx context.Context, fut *future) {
@@ -1117,8 +1132,9 @@ func (conn *Connection) contextWatchdog(ctx context.Context, ch <-chan struct{},
 	case <-ctx.Done():
 		if fut := conn.fetchFuture(reqId); fut != nil {
 			err := fmt.Errorf("context is done (request ID %d): %w", reqId, context.Cause(ctx))
+			rlimited := fut.takeRateLimit()
 			fut.setError(err)
-			conn.markDone()
+			conn.markDone(rlimited)
 		}
 	}
 }
@@ -1185,8 +1201,9 @@ func (conn *Connection) putFuture(fut *future, req Request, streamId uint64) {
 		shard.buf.Trunc(blen)
 		shard.bufmut.Unlock()
 		if f := conn.fetchFuture(reqid); f == fut {
+			rlimited := fut.takeRateLimit()
 			fut.setError(err)
-			conn.markDone()
+			conn.markDone(rlimited)
 		} else if f != nil {
 			/* in theory, it is possible. In practice, you have
 			 * to have race condition that lasts hours */
@@ -1218,14 +1235,17 @@ func (conn *Connection) putFuture(fut *future, req Request, streamId uint64) {
 				RequestId: reqid,
 				Error:     ErrorNo,
 			}
+			rlimited := fut.takeRateLimit()
 			_ = fut.setResponse(header, nil)
-			conn.markDone()
+			conn.markDone(rlimited)
 		}
 	}
 }
 
-func (conn *Connection) markDone() {
-	if conn.rlimit != nil {
+// markDone accounts for a completed request that was linked into a request
+// list. rlimited is the result of future.takeRateLimit.
+func (conn *Connection) markDone(rlimited bool) {
+	if rlimited {
 		<-conn.rlimit
 	}
 	conn.decrementRequestCnt()
@@ -1273,12 +1293,13 @@ func (conn *Connection) timeouts() {
 					// popFirst detaches the future before it is
 					// finished below, see futureList docs.
 					fut := pair.popFirst()
+					rlimited := fut.takeRateLimit()
 					fut.setError(newClientError(
 						CodeTimeouted,
 						fmt.Sprintf("client timeout for request %d", fut.requestId),
 						nil,
 					))
-					conn.markDone()
+					conn.markDone(rlimited)
 					shard.bufmut.Unlock()
 				}
 				if pair.first != nil && pair.first.timeout < minNext {
