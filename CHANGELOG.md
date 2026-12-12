@@ -86,6 +86,15 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   left, hung the connection forever.
 * `test_helpers.RestartTarantool()` panicked instead of returning an error
   when the instance failed to start again.
+* `test_helpers.StartTarantool()` kept retrying to connect for the whole
+  `ConnectRetry` period after the tarantool process had already exited, and
+  terminated the test binary if the process exited with status 0. It now
+  reports the failure as soon as the process is gone.
+* `test_helpers.StopTarantool()`, `test_helpers.StopTarantoolWithCleanup()`
+  and `TarantoolInstance.Stop()` are no-ops for a nil instance instead of
+  panicking.
+* `tcs.Start()` left the spawned tarantool running when it failed to connect
+  to it.
 
 ## [v3.0.2] - 2026-09-10
 

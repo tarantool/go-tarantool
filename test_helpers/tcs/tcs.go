@@ -73,6 +73,8 @@ func Start(port int) (TCS, error) {
 
 	tcs.conn, err = tarantool.Connect(context.Background(), tcs.inst.Dialer, tarantool.Opts{})
 	if err != nil {
+		test_helpers.StopTarantoolWithCleanup(tcs.inst)
+		tcs.inst = nil
 		return tcs, fmt.Errorf("failed to connect to Tarantool config storage: %w", err)
 	}
 
