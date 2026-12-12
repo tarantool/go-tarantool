@@ -26,14 +26,8 @@ func drainChan[T any](ch <-chan T) []T {
 	}
 }
 
-// TestConn_dial_shutdownWatcherFailure_synctest is the same check as
-// TestConn_dial_shutdownWatcherFailure, run in a synctest bubble: a single
-// synctest.Wait() replaces polling, so the assertions run as soon as the
-// reconnect has settled and a failure reports every broken invariant at once
-// instead of waiting for a timeout on the first one.
-//
-// The stub dialer never fails, so the reconnect completes without waiting for
-// the reconnect interval and the bubble is idle only once it is done.
+// Unlike a user request, the internal shutdown watch must not wait for a
+// token while the reconnect holds conn.mutex.
 func TestConn_dial_shutdownWatcherFailure_synctest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const reconnect = 10 * time.Millisecond
@@ -61,12 +55,11 @@ func TestConn_dial_shutdownWatcherFailure_synctest(t *testing.T) {
 		logs := make(chan string, 100)
 		notify := make(chan ConnEvent, 100)
 		conn, err := Connect(t.Context(), dialer, Opts{
-			Timeout:       1000 * time.Second, // Avoid pings and timeouts.
 			Reconnect:     reconnect,
 			MaxReconnects: 0, // Infinite.
 			SkipSchema:    true,
 			RateLimit:     1,
-			RLimitAction:  RLimitDrop,
+			RLimitAction:  RLimitWait,
 			Notify:        notify,
 			Logger:        slog.New(&recordingHandler{msgs: logs}),
 		})
@@ -95,14 +88,20 @@ func TestConn_dial_shutdownWatcherFailure_synctest(t *testing.T) {
 		// Break the first connection and let the reconnect settle.
 		close(dialer.conn(1).gate)
 		synctest.Wait()
+		// Capture the notifications before releasing the token. On failure
+		// the release lets dial finish so cleanup can still take conn.mutex.
+		messages := drainChan(logs)
+		events := drainChan(notify)
+		<-conn.rlimit
+		synctest.Wait()
 
 		require.NotNil(t, dialer.conn(2), "expected a reconnect")
 		require.True(t, conn.ConnectedNow())
-		assert.Contains(t, drainChan(logs), LogMsgShutdownWatcherFailed,
+		assert.Contains(t, messages, LogMsgShutdownWatcherFailed,
 			"expected a warning about the shutdown watcher")
 
 		connected := 0
-		for _, event := range drainChan(notify) {
+		for _, event := range events {
 			if event.Kind == Connected {
 				connected++
 			}
@@ -111,12 +110,40 @@ func TestConn_dial_shutdownWatcherFailure_synctest(t *testing.T) {
 		assert.Equal(t, 2, connected,
 			"expected a Connected event for the reestablished connection")
 
-		conn.mutex.Lock()
-		defer conn.mutex.Unlock()
-		assert.NotNil(t, conn.c, "the connection must stay published")
-		// The watcher is not registered, so the next reconnect tries again.
-		assert.Nil(t, conn.shutdownWatcher)
+		require.Nil(t, conn.shutdownWatcher)
 		_, ok := conn.watchMap.Load(shutdownEventKey)
-		assert.False(t, ok, "a failed registration must leave no watch state")
+		require.False(t, ok, "a failed registration must leave no watch state")
+
+		// A user subscribing to the same key can be waiting for a slot.
+		// The next internal registration must not wait for that user either.
+		conn.rlimit <- struct{}{}
+		var user Watcher
+		var userErr error
+		go func() {
+			user, userErr = conn.NewWatcher(shutdownEventKey, func(WatchEvent) {})
+		}()
+		synctest.Wait()
+		_, pending := conn.watchMap.Load(shutdownEventKey)
+		assert.True(t, pending)
+		assert.Nil(t, user)
+
+		go func() {
+			conn.mutex.Lock()
+			defer conn.mutex.Unlock()
+			conn.registerShutdownWatcher()
+		}()
+		synctest.Wait()
+		messages = drainChan(logs)
+		<-conn.rlimit
+		synctest.Wait()
+		require.NoError(t, userErr)
+		require.NotNil(t, user)
+		user.Unregister()
+		assert.Contains(t, messages, LogMsgShutdownWatcherFailed)
+		assert.Nil(t, conn.shutdownWatcher)
+
+		close(dialer.conn(2).gate)
+		synctest.Wait()
+		require.NotNil(t, conn.shutdownWatcher, "the next reconnect must retry")
 	})
 }

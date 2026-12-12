@@ -267,5 +267,5 @@ func (s *Stream) Do(req Request) Future {
 			return NewFutureWithErr(req, errUnknownStreamRequest)
 		}
 	}
-	return s.conn.send(req, s.id)
+	return s.conn.send(req, s.id, s.conn.opts.RLimitAction)
 }
