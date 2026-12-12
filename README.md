@@ -178,11 +178,11 @@ Use [FileDialer](./file_dialer_test.go) for a connected socket held as a
 `*os.File`. The caller closes the file, including on dial failure. Do not
 use it for other I/O. Windows requires Go 1.25 or newer.
 
-[FdDialer](./example_fd_test.go) borrows an inherited descriptor on Unix
-and Plan 9. On WASI Preview 1 it takes ownership, even if the dial fails.
-Never reuse that number for a second dial. On Windows, use `FileDialer`
-instead. Leave `Opts.Reconnect` at zero for either dialer: a second handshake
-needs a fresh stream.
+[FdDialer](./example_fd_test.go) borrows an inherited descriptor on Unix.
+On WASI Preview 1 it takes ownership, even if the dial fails. Never reuse
+that number for a second dial. Other platforms return `errors.ErrUnsupported`.
+Leave `Opts.Reconnect` at zero for either dialer: a second handshake needs
+a fresh stream.
 
 ### Example with encrypting traffic
 

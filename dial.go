@@ -287,12 +287,12 @@ func (d fdDialer) Dial(ctx context.Context, opts DialOpts) (Conn, error) {
 	return newSocketConn(&fdConn{Conn: c, Addr: fdAddr{Fd: d.fd}}, opts), nil
 }
 
-// FdDialer uses an inherited socket descriptor. Use Reconnect == 0: redialing
-// the same stream does not establish a fresh Tarantool session. If you have
-// an *os.File, use [FileDialer] instead. On Windows, use [FileDialer] with
-// Go 1.25 or newer; raw socket descriptors are not supported.
+// FdDialer uses an inherited socket descriptor on Unix and WASI Preview 1.
+// Other platforms return [errors.ErrUnsupported]. Use [FileDialer] if you
+// have an *os.File. Leave Reconnect at zero: the same stream cannot
+// establish a fresh Tarantool session.
 type FdDialer struct {
-	// On Unix and Plan 9, the caller owns Fd and must keep it open during Dial.
+	// On Unix, the caller owns Fd and must keep it open during Dial.
 	// On WASI Preview 1, Dial takes ownership even on failure. Never close
 	// or reuse that descriptor: its number may have been reassigned.
 	Fd uintptr
