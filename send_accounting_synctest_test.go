@@ -18,8 +18,7 @@ import (
 // synctest bubble. synctest.Wait() returns only when every other goroutine of
 // the bubble is durably blocked, so after it the request that was just sent is
 // linked and either waits for its response or is parked on the rate limit
-// channel. That replaces both the polling and the sleep that keep the senders
-// parking in the send order.
+// channel. That replaces the polling.
 func TestConnection_requestCnt_balancedWhenReconnectCompletesRequest_synctest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const rateLimit = 2

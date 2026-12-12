@@ -3,6 +3,7 @@ package tarantool
 import (
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -40,6 +41,31 @@ type future struct {
 	cond     sync.Cond
 	finished bool
 	done     chan struct{}
+	// rlimit is the state of the rate limit token of the request, see
+	// Opts.RateLimit.
+	rlimit atomic.Uint32
+}
+
+// The states of future.rlimit. With RLimitWait the token is taken after the
+// future is linked into a request list, so the future may be completed
+// before its sender gets the token. Whoever comes second gives the token
+// back: the sender if the future is completed already, or the completer if
+// the future holds the token.
+const (
+	// rlimitNone: the future holds no token.
+	rlimitNone uint32 = iota
+	// rlimitHeld: the future holds a token.
+	rlimitHeld
+	// rlimitDone: the future has been unlinked to be completed.
+	rlimitDone
+)
+
+// takeRateLimit is called by the goroutine that has unlinked the future
+// from a request list, before it finishes the future: after that the future
+// may be released and reused. It reports whether the future holds a rate
+// limit token that the caller must give back with markDone.
+func (fut *future) takeRateLimit() bool {
+	return fut.rlimit.Swap(rlimitDone) == rlimitHeld
 }
 
 var _ = Future(&future{})
@@ -74,6 +100,7 @@ func newFuture(req Request) (fut *future) {
 	fut = futurePool.Get().(*future)
 	fut.done = nil
 	fut.finished = false
+	fut.rlimit.Store(rlimitNone)
 	fut.cond.L = &fut.mutex
 	fut.req = req
 	return fut
