@@ -135,6 +135,36 @@ func (t *TarantoolInstance) IsExit() bool {
 	return st.ret != nil
 }
 
+// isDone checks if Tarantool process was terminated regardless of its
+// exit status.
+func (t *TarantoolInstance) isDone() bool {
+	st := <-t.st
+	t.st <- st
+
+	select {
+	case <-st.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// waitDone waits for the termination of the Tarantool process for at most
+// timeout. It reports whether the process was terminated.
+func (t *TarantoolInstance) waitDone(timeout time.Duration) bool {
+	st := <-t.st
+	t.st <- st
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-st.done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 func (t *TarantoolInstance) result() error {
 	st := <-t.st
 	t.st <- st
@@ -179,16 +209,21 @@ func (t *TarantoolInstance) Wait() error {
 }
 
 // Stop terminates Tarantool process and waits until it exit.
+// It is a no-op for a nil instance.
 func (t *TarantoolInstance) Stop() error {
+	if t == nil {
+		return nil
+	}
+
 	st := <-t.st
 	st.stopped = true
 	t.st <- st
 
-	if t.IsExit() {
+	if t.isDone() {
 		return nil
 	}
 	if t.Cmd != nil && t.Cmd.Process != nil {
-		if err := t.Cmd.Process.Kill(); err != nil && !t.IsExit() {
+		if err := t.Cmd.Process.Kill(); err != nil && !t.isDone() {
 			return fmt.Errorf("failed to kill tarantool %q (pid %d), got %w",
 				t.Opts.Listen, t.Cmd.Process.Pid, err)
 		}
@@ -502,13 +537,18 @@ func StartTarantool(startOpts StartOpts) (*TarantoolInstance, error) {
 			break
 		}
 
-		if i != startOpts.ConnectRetry {
-			time.Sleep(startOpts.RetryTimeout)
+		// The wait ends as soon as the process exits: there is no reason to
+		// retry then.
+		if i == startOpts.ConnectRetry || inst.waitDone(startOpts.RetryTimeout) {
+			break
 		}
 	}
 
-	if inst.IsExit() && inst.result() != nil {
+	if inst.isDone() {
 		runErr := inst.result()
+		if runErr == nil {
+			runErr = errors.New("exit status 0")
+		}
 		StopTarantool(inst)
 		return nil, fmt.Errorf("unexpected terminated Tarantool %q: %w%s",
 			inst.Opts.Listen, runErr, formatLogTail(inst.log))
@@ -526,7 +566,12 @@ func StartTarantool(startOpts StartOpts) (*TarantoolInstance, error) {
 // StopTarantool stops a tarantool instance started
 // with StartTarantool. Waits until any resources
 // associated with the process is released. If something went wrong, fails.
+// It is a no-op for a nil instance.
 func StopTarantool(inst *TarantoolInstance) {
+	if inst == nil {
+		return
+	}
+
 	err := inst.Stop()
 	if err != nil {
 		log.Fatal(err)
@@ -537,7 +582,12 @@ func StopTarantool(inst *TarantoolInstance) {
 // with StartTarantool. Waits until any resources
 // associated with the process is released.
 // Cleans work directory after stop. If something went wrong, fails.
+// It is a no-op for a nil instance.
 func StopTarantoolWithCleanup(inst *TarantoolInstance) {
+	if inst == nil {
+		return
+	}
+
 	StopTarantool(inst)
 
 	if inst.Opts.WorkDir != "" {

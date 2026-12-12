@@ -5,8 +5,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/tarantool/go-tarantool/v3"
 )
 
 // newInstWithBrokenWorkDir returns an instance whose options point at a work
@@ -42,5 +45,57 @@ func TestRestartTarantool_NoInstance(t *testing.T) {
 	require.NotPanics(t, func() {
 		require.Error(t, RestartTarantool(nil), "nil instance")
 		require.Error(t, RestartTarantool(&TarantoolInstance{}), "instance without a command")
+	})
+}
+
+// exitingStartOpts returns options for an instance whose "tarantool" binary
+// is bin, which exits right after start.
+func exitingStartOpts(t *testing.T, bin string) StartOpts {
+	t.Helper()
+
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		t.Skipf("no %q binary: %s", bin, err)
+	}
+	t.Setenv("TARANTOOL_BIN", path)
+
+	const addr = "127.0.0.1:1"
+	return StartOpts{
+		Dialer:       tarantool.NetDialer{Address: addr},
+		Listen:       addr,
+		WorkDir:      t.TempDir(),
+		ConnectRetry: 1,
+		RetryTimeout: time.Minute,
+	}
+}
+
+func TestStartTarantool_FailsFastOnExit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		bin  string
+	}{
+		{name: "failure", bin: "false"},
+		{name: "success", bin: "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := exitingStartOpts(t, tc.bin)
+
+			start := time.Now()
+			inst, err := StartTarantool(opts)
+			elapsed := time.Since(start)
+
+			require.Nil(t, inst)
+			require.ErrorContains(t, err, "unexpected terminated Tarantool")
+			// Waiting before the retry would take RetryTimeout.
+			require.Less(t, elapsed, opts.RetryTimeout/2)
+		})
+	}
+}
+
+func TestStopTarantool_NilInstance(t *testing.T) {
+	require.NotPanics(t, func() {
+		StopTarantool(nil)
+		StopTarantoolWithCleanup(nil)
+		require.NoError(t, (*TarantoolInstance)(nil).Stop())
 	})
 }
