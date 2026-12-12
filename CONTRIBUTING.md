@@ -15,8 +15,9 @@ $ go get .
 You need to [install Tarantool](https://tarantool.io/en/download/) to run tests.
 See the Installation section in the README for requirements.
 
-To install test dependencies (such as the
-[tarantool/queue](https://github.com/tarantool/queue) module), run:
+Install [tt](https://github.com/tarantool/tt/releases) 3 for Tarantool 3 or
+newer, or tt 2 for Tarantool 1.10 and 2.11. With both `tarantool` and `tt` on
+`PATH`, install the queue and CRUD modules:
 ```bash
 make deps
 ```

@@ -17,16 +17,11 @@ jobs:
     steps:
     - uses: actions/checkout@v6
 
-    - name: Setup Tarantool
+    - name: Setup Tarantool and tt
       uses: tarantool/setup-tarantool@v4
       with:
         tarantool-version: '3.4'
-
-    - name: Setup tt
-      run: |
-        curl -L https://tarantool.io/release/3/installer.sh | sudo bash
-        sudo apt install -y tt
-        tt version
+        tt-version: '3'
 
     - name: Setup luacheck
       run: tt rocks install luacheck 0.25.0
