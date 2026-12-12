@@ -1,8 +1,14 @@
 package tarantool
 
-import "syscall"
+import (
+	"os"
+	"syscall"
+)
 
-func dupSocketFD(fd uintptr) (uintptr, error) {
+func socketFile(fd uintptr) (*os.File, error) {
 	dup, err := syscall.Dup(int(fd), -1)
-	return uintptr(dup), err
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(dup), ""), nil
 }
