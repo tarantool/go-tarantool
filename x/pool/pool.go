@@ -143,16 +143,17 @@ type endpoint[M any] struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	// refresh requests an immediate role check.
+	// refresh requests an immediate check by the monitor.
 	refresh chan struct{}
-	// rewatch requests a sync of pool watchers after a pushed role change.
+	// rewatch requests a sync of pool watchers after a role change.
 	rewatch chan struct{}
 	done    chan struct{}
 
 	// The fields below are guarded by Pool.mu.
 	st InstanceState[M]
-	// checkLatency is the last role check duration. It changes on every
-	// check and is read on demand, so a check does not publish a view.
+	// checkLatency is the duration of the last check of the monitor. It
+	// changes on every check and is read on demand, so a check does not
+	// publish a view.
 	checkLatency atomic.Int64
 	// attempts, failures and err change on every connection attempt while
 	// the instance is down. They are read on demand as well, so a failed
@@ -168,16 +169,10 @@ type endpoint[M any] struct {
 	liveConn *tarantool.Connection // any open connection, for a forced close
 	removed  bool
 	graceful bool
-	// pushSeq counts role pushes, so a periodic check that started before a
-	// push does not overwrite the newer pushed role.
-	pushSeq uint64
-	// fences counts the fencings in a row. A request that succeeds reads it
-	// without the lock to reset it, so it is atomic.
-	fences atomic.Uint32
-	// fenceSeq identifies the current fence: it changes when a fence is set
-	// or cleared, so an expired timer of an old fence does nothing.
-	fenceSeq   uint64
-	fenceTimer *time.Timer
+	// observer receives the results of requests to the current connection
+	// if its monitor asked for them. It is read without the lock on every
+	// request.
+	observer atomic.Pointer[resultObserver]
 }
 
 // New creates a pool and starts connecting to the instances in background.
@@ -194,6 +189,10 @@ func New[M any](opts Opts[M], instances ...Instance[M]) (*Pool[M], error) {
 		seen[inst.Name] = struct{}{}
 	}
 
+	if opts.Monitor != nil && opts.Detector != nil {
+		return nil, fmt.Errorf("%w: Detector and Monitor are mutually exclusive",
+			ErrInvalidOpts)
+	}
 	connLogger := opts.Logger
 	opts = opts.withDefaults()
 	p := &Pool[M]{
@@ -624,8 +623,8 @@ func (p *Pool[M]) Report(name string, o Outcome) {
 	}
 }
 
-// Refresh requests an immediate role check of the instance, for example
-// after a NON_MASTER error. It does not wait for the check.
+// Refresh asks the monitor of the instance for an immediate check, for
+// example after a NON_MASTER error. It does not wait for the check.
 func (p *Pool[M]) Refresh(name string) error {
 	p.mu.Lock()
 	e, ok := p.ends[name]

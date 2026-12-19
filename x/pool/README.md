@@ -25,6 +25,7 @@ roles and health, and routes requests to them through a pluggable balancer.
 * [Composition](#composition)
 * [Roles](#roles)
   * [Role detection](#role-detection)
+  * [Monitors](#monitors)
   * [Multiple masters](#multiple-masters)
 * [Fencing](#fencing)
 * [Watchers](#watchers)
@@ -491,7 +492,9 @@ after passing `Meta` to the pool: pass a new value to `UpdateMeta` instead.
 
 ### Role detection
 
-Roles are detected by `Opts.Detector`, `BoxStatusDetector` by default:
+Roles are detected by the default monitor, `DetectorMonitor`, with
+`Opts.Detector`, `BoxStatusDetector` by default (see [Monitors](#monitors)
+for the general mechanism):
 
 * right after a connection is established and then every `Opts.CheckInterval`
   (1 second by default), the pool checks the role. The check reads
@@ -503,11 +506,11 @@ Roles are detected by `Opts.Detector`, `BoxStatusDetector` by default:
 * a failed check or an instance whose status is not `running` makes the
   instance down; the pool closes the connection and reconnects later.
 
-Checks run in the goroutine of the instance, without pool locks, so a hung
-instance goes down after `CheckTimeout` and does not affect the others.
+Checks run in the monitor goroutine of the instance, without pool locks, so a
+hung instance goes down after `CheckTimeout` and does not affect the others.
 
-`Refresh(name)` asks for an immediate role check of the instance, for example
-after a `NON_MASTER` error. It does not wait for the check.
+`Refresh(name)` asks the monitor of the instance for an immediate check, for
+example after a `NON_MASTER` error. It does not wait for the check.
 
 A custom detector implements `RoleDetector`:
 
@@ -520,6 +523,81 @@ type RoleDetector interface {
 It may also implement `RoleWatcher` to receive role changes as they happen.
 `WatchRole` returns `ErrWatchUnsupported` if the connection cannot push
 notifications; the pool then relies on periodic checks only.
+
+### Monitors
+
+A detector answers one question: the role. `Opts.Monitor` answers the whole
+question of whether requests may go to a connected instance. The pool runs a
+monitor for every new connection, after `Opts.OnConnect`, and stops it with
+the connection:
+
+```go
+type Monitor interface {
+	Run(ctx context.Context, v MonitorView) error
+}
+
+type MonitorView interface {
+	Name() string
+	Conn() *tarantool.Connection
+	Set(s Status)                     // the first call makes the instance ready
+	Refresh() <-chan struct{}         // Pool.Refresh
+	ObserveResults(fn func(err error)) // the results of requests, opt-in
+	Logger() *slog.Logger
+}
+
+type Status struct {
+	Role        Role
+	Fenced      bool      // bypass the instance without a reconnection
+	FencedUntil time.Time // informational
+	Err         error     // the reason of the fence
+	Latency     time.Duration
+}
+```
+
+* The instance is ready with the first `Set`. A change of `Set` is visible to
+  routing when it returns, so a monitor may fence an instance from the
+  goroutine of a request.
+* `Fenced` excludes the instance from routing and keeps its connection, as
+  [Fencing](#fencing) does, until the monitor reports a status without it.
+* An error returned by `Run` makes the instance down: the pool closes the
+  connection and reconnects later. `Run` must return soon after its context is
+  canceled: the pool waits for it before it reconnects, parks or removes the
+  instance, or closes.
+* `ObserveResults` makes the pool wrap the futures of requests to the
+  connection and pass their results to the monitor. Without it requests cost
+  nothing extra.
+
+`DetectorMonitor` is the default monitor; `Opts.Detector` and `Opts.Monitor`
+are mutually exclusive. A monitor may wrap another one and pass it a view
+whose `Set` adds its own state. For example, a monitor that fences the
+instances of a cluster that broadcasts it is passive, with the role from the
+default monitor:
+
+```go
+type passiveMonitor struct{ inner pool.Monitor }
+
+func (m passiveMonitor) Run(ctx context.Context, v pool.MonitorView) error {
+	pv := &passiveView{MonitorView: v}
+	w, err := v.Conn().NewWatcher("cluster.status", func(ev tarantool.WatchEvent) {
+		pv.setPassive(ev.Value == "passive")
+	})
+	if err != nil {
+		return err
+	}
+	defer w.Unregister()
+	return m.inner.Run(ctx, pv)
+}
+
+// passiveView.Set remembers the status of the inner monitor and passes it on
+// with Fenced set while the cluster is passive; setPassive passes the last
+// status again.
+
+p, err := pool.New(pool.Opts[Meta]{
+	Monitor: passiveMonitor{inner: pool.DetectorMonitor{}},
+}, instances...)
+```
+
+The full version is `passiveMonitor` in `monitor_test.go`.
 
 ### Multiple masters
 
@@ -603,9 +681,12 @@ or waited for by `WaitChan` is not seen. Without `Opts.Fence` futures are
 not wrapped and requests cost nothing extra; with it every routed request
 allocates one wrapper.
 
-When instances can publish their state, for example by `box.broadcast`, a
-`RoleDetector` or a watcher is a better source than errors. Fencing covers
-the case when the only signal is the error.
+Fencing by errors works on top of `Opts.Monitor`: the instance is fenced if
+either the monitor or the errors fence it, and the probes and the timers of
+fences run in the monitor goroutine of the instance, so `Close` waits for
+them. When instances can publish their state, for example by
+`box.broadcast`, a [monitor](#monitors) is a better source than errors.
+Fencing covers the case when the only signal is the error.
 
 ## Watchers
 
@@ -999,7 +1080,7 @@ func TestFailover(t *testing.T) {
 | `Opts.CheckTimeout`: the interval of role checks and reconnection attempts | `Opts.CheckInterval`: the interval of role checks of a ready instance. Pauses between connection attempts come from `Opts.Reconnect`. `Opts.CheckTimeout` is new: it limits a single role check. |
 | `Opts.Handler` | `Opts.OnConnect` and `Subscribe`, see below. |
 | `Opts.Logger` | `Opts.Logger`. The log group is `tarantool.xpool` instead of `tarantool.pool`. |
-| — | `Opts.Balancer`, `Opts.Detector`, `Opts.ConnectTimeout`, `Opts.MultipleMasters`. |
+| — | `Opts.Balancer`, `Opts.Detector`, `Opts.Monitor`, `Opts.ConnectTimeout`, `Opts.MultipleMasters`. |
 | `ModeAny`, `ModeRW`, `ModeRO`, `ModePreferRW`, `ModePreferRO` | The same names and meaning; `Mode` is `uint8` instead of `uint32`. |
 | `RoleUnknown`, `RoleMaster`, `RoleReplica` | The same. |
 | `Do(req, mode)` | `Do(req, mode)`, the same shape. `DoRoute(req, route)` takes a `Route`. |
@@ -1120,9 +1201,12 @@ The prototype does not implement or simplifies the following:
   replaced, so it emits `EventMetaChanged` even if the metadata has not
   changed. It applies the changes one by one, not atomically.
 * `Activate` always waits for a ready master (`ModeRW`).
-* Fencing sees only the results that are read from futures. A probe runs in
-  a goroutine of a timer that `Close` does not wait for; it is canceled with
-  the instance.
+* Fencing sees only the results that are read from futures.
+* A monitor that never calls `Set` leaves its instance connecting: the pool
+  does not limit the time to the first status.
+* A connection has a single observer of results: `ObserveResults` replaces
+  the previous one. A monitor that wraps another one chains them itself, as
+  fencing does.
 * `FailoverSource` knows only the pools of this application instance: other
   application instances may decide differently for a moment.
 * An instance whose role check fails or whose status is not `running` is

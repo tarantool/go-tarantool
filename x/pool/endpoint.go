@@ -209,33 +209,32 @@ func (p *Pool[M]) serve(e *endpoint[M], conn *tarantool.Connection,
 		}
 	}
 
-	role, latency, err := p.detect(e, conn)
-	if err != nil {
-		closeConn(false)
-		p.markDown(e, err)
-		return exitFail, false
+	// The monitor makes the instance ready with its first status. It is
+	// stopped and waited for on every exit, after the connection is closed:
+	// a monitor stuck in a request is released by the close.
+	mv := p.newMonitorView(e, conn)
+	monitorCtx, stopMonitor := context.WithCancel(e.ctx)
+	monitorDone := make(chan error, 1)
+	monitorExited := false
+	go func() { monitorDone <- p.opts.Monitor.Run(monitorCtx, mv) }()
+	defer func() {
+		stopMonitor()
+		if !monitorExited {
+			// The instance is leaving: the result of the monitor does not
+			// matter anymore.
+			_ = <-monitorDone
+		}
+	}()
+	// leave detaches the monitor before the instance leaves the ready
+	// state, so a late status does not make it ready again.
+	leave := func() bool {
+		ready := mv.retire()
+		stopMonitor()
+		return ready
 	}
-	// An instance that rejects requests is ready but fenced from the start,
-	// so not a single request is sent to it.
-	p.markReady(e, conn, role, latency, p.probe(e, conn))
-	p.syncWatchers(e, conn)
 	// Runs after the connection is closed: deferred calls run in reverse
 	// order.
 	defer p.unwatchAll(conn)
-
-	if w, ok := p.opts.Detector.(RoleWatcher); ok {
-		stopWatch, err := w.WatchRole(conn, func(role Role, err error) {
-			p.onPushedRole(e, conn, role, err)
-		})
-		switch {
-		case errors.Is(err, ErrWatchUnsupported):
-		case err != nil:
-			p.log.Warn(LogMsgWatchRoleFailed,
-				slog.String(LogKeyInstance, e.inst.Name), slog.Any(LogKeyError, err))
-		default:
-			defer stopWatch()
-		}
-	}
 
 	ticker := time.NewTicker(p.opts.CheckInterval)
 	defer ticker.Stop()
@@ -269,6 +268,7 @@ func (p *Pool[M]) serve(e *endpoint[M], conn *tarantool.Connection,
 	// is closed. Remove, Close and Shutdown set graceful before they cancel
 	// the context, so it is read here, after the cancellation is seen.
 	stop := func() (exitReason, bool) {
+		leave()
 		p.mu.Lock()
 		graceful := e.graceful
 		p.detachLocked(e, HealthDown, errConnectionClosed, 0)
@@ -277,29 +277,18 @@ func (p *Pool[M]) serve(e *endpoint[M], conn *tarantool.Connection,
 		return exitStop, true
 	}
 
-	// check runs a role check. It returns false with the reason to exit if
-	// the endpoint must leave the serve loop.
-	check := func() (exitReason, bool) {
-		p.mu.Lock()
-		seq := e.pushSeq
-		p.mu.Unlock()
-
-		role, latency, err := p.detect(e, conn)
-		if err != nil {
-			if e.ctx.Err() != nil {
-				// The check is interrupted by the stop of the endpoint,
-				// it has not failed by itself.
-				reason, _ := stop()
-				return reason, false
-			}
-			p.markDown(e, err)
-			closeConn(false)
-			return exitFail, false
+	// fail makes the instance down and closes the connection. A failure
+	// seen after the endpoint is stopped is caused by the stop: Close
+	// closes the connection right after it cancels the context, and the
+	// loop may see the closed connection first. It is not an outage.
+	fail := func(err error) (exitReason, bool) {
+		if e.ctx.Err() != nil {
+			return stop()
 		}
-		if p.setRole(e, conn, role, latency, seq) {
-			p.syncWatchers(e, conn)
-		}
-		return 0, true
+		ready := leave()
+		p.markDown(e, err)
+		closeConn(false)
+		return exitFail, ready
 	}
 
 	for {
@@ -308,36 +297,40 @@ func (p *Pool[M]) serve(e *endpoint[M], conn *tarantool.Connection,
 		p.mu.Unlock()
 
 		if state == stateParked {
+			ready := leave()
+			if !monitorExited {
+				// Deactivate returns when every instance is parked: the
+				// monitor must have stopped by then. Run returns soon after
+				// its context is canceled, so it is waited for before the
+				// graceful close, which may take long.
+				_ = <-monitorDone
+				monitorExited = true
+			}
 			p.mu.Lock()
 			p.detachLocked(e, HealthParked, nil, EventParked)
 			p.mu.Unlock()
 			closeConn(true)
-			return exitPark, true
+			return exitPark, ready
 		}
 
 		select {
 		case <-e.ctx.Done():
 			return stop()
 		case <-changed:
+		case err := <-monitorDone:
+			monitorExited = true
+			if err == nil {
+				err = errMonitorStopped
+			}
+			return fail(err)
 		case ev := <-notify:
 			record(ev)
 			if conn.ClosedNow() {
-				p.markDown(e, closedErr())
-				closeConn(false)
-				return exitFail, true
+				return fail(closedErr())
 			}
 		case <-ticker.C:
 			if conn.ClosedNow() {
-				p.markDown(e, closedErr())
-				closeConn(false)
-				return exitFail, true
-			}
-			if reason, ok := check(); !ok {
-				return reason, true
-			}
-		case <-e.refresh:
-			if reason, ok := check(); !ok {
-				return reason, true
+				return fail(closedErr())
 			}
 		case <-e.rewatch:
 			p.syncWatchers(e, conn)
@@ -345,15 +338,13 @@ func (p *Pool[M]) serve(e *endpoint[M], conn *tarantool.Connection,
 	}
 }
 
-// detect runs a role check limited by Opts.CheckTimeout. It is never called
-// with the pool lock held.
-func (p *Pool[M]) detect(e *endpoint[M], conn *tarantool.Connection) (Role, time.Duration, error) {
-	ctx, cancel := context.WithTimeout(e.ctx, p.opts.CheckTimeout)
-	defer cancel()
-
-	start := time.Now()
-	role, err := p.opts.Detector.Detect(ctx, conn)
-	return role, time.Since(start), err
+// newMonitorView creates the view of the connection for the monitor.
+func (p *Pool[M]) newMonitorView(e *endpoint[M], conn *tarantool.Connection) *monitorView[M] {
+	attrs := []any{slog.String(LogKeyInstance, e.inst.Name)}
+	if addr := conn.Addr(); addr != nil {
+		attrs = append(attrs, slog.String(LogKeyAddress, addr.String()))
+	}
+	return &monitorView[M]{p: p, e: e, conn: conn, log: p.log.With(attrs...)}
 }
 
 // pause sleeps before the next attempt. It returns false if the endpoint
@@ -375,41 +366,10 @@ func (p *Pool[M]) pause(e *endpoint[M], failures int) bool {
 	return true
 }
 
-func (p *Pool[M]) onPushedRole(e *endpoint[M], conn *tarantool.Connection, role Role, err error) {
-	if err != nil {
-		// For example, the instance is not running anymore: let the serve
-		// loop recheck it and decide.
-		select {
-		case e.refresh <- struct{}{}:
-		default:
-		}
-		return
-	}
-
-	p.mu.Lock()
-	var changed bool
-	if e.conn == conn {
-		e.pushSeq++
-		changed = e.st.Role != role
-		if changed {
-			p.updateLocked(e, EventRoleChanged, func(st *InstanceState[M]) { st.Role = role })
-		}
-	}
-	p.mu.Unlock()
-
-	if changed {
-		// Watchers must not be registered from a watch callback of the
-		// same connection: let the serve loop do it.
-		select {
-		case e.rewatch <- struct{}{}:
-		default:
-		}
-	}
-}
-
 //
 // State transitions. All of them except a repeated failure publish a new
-// view. Fencing is in fence.go.
+// view. The transitions of a ready instance reported by its monitor are in
+// monitor.go.
 //
 
 func (e *endpoint[M]) setErr(err error) {
@@ -429,6 +389,9 @@ func (e *endpoint[M]) lastErr() error {
 
 // syncLocked copies the values read on demand into the published state.
 func (e *endpoint[M]) syncLocked() {
+	if lat := time.Duration(e.checkLatency.Load()); lat > 0 {
+		e.st.CheckLatency = lat
+	}
 	e.st.Attempts = e.attempts.Load()
 	e.st.Failures = e.failures.Load()
 	e.st.Err = e.lastErr()
@@ -483,17 +446,14 @@ func (p *Pool[M]) logEventLocked(e *endpoint[M], kind EventKind, old InstanceSta
 			p.log.Debug(LogMsgInstanceReady,
 				e.logAttrs(slog.String(LogKeyRole, st.Role.String()))...)
 		}
-		if st.Fenced {
-			p.logFenceEventLocked(e, EventFenced)
-		}
 	case EventRoleChanged:
 		p.log.Info(LogMsgRoleChanged, e.logAttrs(
 			slog.String(LogKeyRole, st.Role.String()),
 			slog.String(LogKeyOldRole, old.Role.String()))...)
 	case EventDown:
 		p.log.Warn(LogMsgInstanceDown, e.logAttrs(slog.Any(LogKeyError, st.Err))...)
-	case EventFenced, EventUnfenced:
-		p.logFenceEventLocked(e, kind)
+	// Fencing is logged by the monitor that fences: it knows whether a
+	// fencing starts a series or goes on with it.
 	default:
 	}
 }
@@ -503,7 +463,7 @@ func (p *Pool[M]) detachLocked(e *endpoint[M], health Health, err error, kind Ev
 	e.conn = nil
 	p.updateLocked(e, kind, func(st *InstanceState[M]) {
 		e.setErr(err)
-		e.clearFence(st)
+		clearFence(st)
 		st.Health = health
 		st.Role = RoleUnknown
 	})
@@ -528,59 +488,34 @@ func (p *Pool[M]) markDown(e *endpoint[M], err error) {
 	p.updateLocked(e, EventDown, func(st *InstanceState[M]) {
 		e.failures.Add(1)
 		e.setErr(err)
-		e.clearFence(st)
+		clearFence(st)
 		st.Health = HealthDown
 		st.Role = RoleUnknown
 	})
 }
 
-// markReady makes the endpoint ready with the connection. A non-nil fenceErr
-// fences it at once.
-func (p *Pool[M]) markReady(e *endpoint[M], conn *tarantool.Connection, role Role,
-	latency time.Duration, fenceErr error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
+// markReadyLocked makes the endpoint ready with the connection and the first
+// status reported by its monitor.
+func (p *Pool[M]) markReadyLocked(e *endpoint[M], conn *tarantool.Connection, s Status) {
 	e.conn = conn
 	if addr := conn.Addr(); addr != nil {
 		e.addr = addr.String()
 	}
-	e.checkLatency.Store(int64(latency))
 	p.updateLocked(e, EventReady, func(st *InstanceState[M]) {
 		e.failures.Store(0)
 		e.setErr(nil)
-		e.clearFence(st)
 		st.Health = HealthReady
-		st.Role = role
+		st.Role = s.Role
 		st.ConnectedAt = time.Now()
-		st.CheckLatency = latency
+		st.CheckLatency = s.Latency
 		st.Server = ServerInfo{Protocol: conn.ProtocolInfo()}
-		if fenceErr != nil {
-			p.armFenceLocked(e, conn, fenceErr, st)
-		}
+		applyFence(e, st, s)
 	})
 }
 
-// setRole updates the role after a periodic check that started when the
-// push counter was seq. It reports whether the role has changed. A push
-// received during the check is newer than its result, so the result is
-// dropped.
-func (p *Pool[M]) setRole(e *endpoint[M], conn *tarantool.Connection, role Role,
-	latency time.Duration, seq uint64) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if e.conn != conn {
-		return false
-	}
-	e.checkLatency.Store(int64(latency))
-	if e.pushSeq != seq || e.st.Role == role {
-		// Nothing readers need to see in a new view.
-		return false
-	}
-	p.updateLocked(e, EventRoleChanged, func(st *InstanceState[M]) {
-		st.Role = role
-		st.CheckLatency = latency
-	})
-	return true
+// clearFence drops the fence together with the connection. It is called from
+// the update function of a state change.
+func clearFence[M any](st *InstanceState[M]) {
+	st.Fenced = false
+	st.FencedUntil = time.Time{}
 }

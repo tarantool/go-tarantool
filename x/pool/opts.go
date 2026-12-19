@@ -48,12 +48,20 @@ func (m MultiMasterPolicy) String() string {
 type Opts[M any] struct {
 	// Balancer selects instances for requests. RoundRobin by default.
 	Balancer Balancer[M]
-	// Detector detects instance roles. BoxStatusDetector by default.
+	// Monitor watches every connected instance and reports its role and
+	// whether it is fenced. DetectorMonitor with Detector, CheckInterval and
+	// CheckTimeout by default. Fence, if set, works on top of it.
+	Monitor Monitor
+	// Detector detects instance roles for the default monitor.
+	// BoxStatusDetector by default. It must not be set together with
+	// Monitor.
 	Detector RoleDetector
-	// CheckInterval is the interval between role checks of a ready
-	// instance. One second by default.
+	// CheckInterval is the interval between checks of a ready instance by
+	// the default monitor, and between checks of the connection by the
+	// pool. One second by default.
 	CheckInterval time.Duration
-	// CheckTimeout limits a single role check. One second by default.
+	// CheckTimeout limits a single check of the default monitor and a
+	// probe of Fence. One second by default.
 	CheckTimeout time.Duration
 	// ConnectTimeout limits a single connection attempt: dialing, the
 	// greeting, authentication, protocol negotiation and the schema
@@ -82,14 +90,21 @@ func (o Opts[M]) withDefaults() Opts[M] {
 	if o.Balancer == nil {
 		o.Balancer = RoundRobin[M]()
 	}
-	if o.Detector == nil {
-		o.Detector = BoxStatusDetector{}
-	}
 	if o.CheckInterval <= 0 {
 		o.CheckInterval = defaultCheckInterval
 	}
 	if o.CheckTimeout <= 0 {
 		o.CheckTimeout = defaultCheckTimeout
+	}
+	if o.Monitor == nil {
+		if o.Detector == nil {
+			o.Detector = BoxStatusDetector{}
+		}
+		o.Monitor = DetectorMonitor{
+			Detector: o.Detector,
+			Interval: o.CheckInterval,
+			Timeout:  o.CheckTimeout,
+		}
 	}
 	if o.ConnectTimeout <= 0 {
 		o.ConnectTimeout = defaultConnectTimeout
@@ -97,8 +112,11 @@ func (o Opts[M]) withDefaults() Opts[M] {
 	if o.Reconnect == nil {
 		o.Reconnect = ExponentialBackoff{Min: defaultBackoffMin, Max: defaultBackoffMax}
 	}
-	if o.Fence.IsFenced != nil && o.Fence.Backoff == nil {
-		o.Fence.Backoff = ExponentialBackoff{Min: defaultFenceMin, Max: defaultFenceMax}
+	if o.Fence.IsFenced != nil {
+		if o.Fence.Backoff == nil {
+			o.Fence.Backoff = ExponentialBackoff{Min: defaultFenceMin, Max: defaultFenceMax}
+		}
+		o.Monitor = &fenceMonitor{inner: o.Monitor, opts: o.Fence, timeout: o.CheckTimeout}
 	}
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
@@ -120,6 +138,9 @@ func (o Opts[M]) withDefaults() Opts[M] {
 //
 // A fence lasts while the connection does: an instance that goes down or is
 // parked is not fenced anymore when it connects again.
+//
+// Fencing works on top of Opts.Monitor: the instance is fenced if either
+// the monitor or the errors fence it.
 type FenceOpts struct {
 	// IsFenced reports whether an error of a request means that the
 	// instance does not serve requests now, for example the error of a
