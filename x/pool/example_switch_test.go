@@ -45,6 +45,34 @@ func ExampleSwitch() {
 	src.Set("dc2")
 }
 
+// A GeoPool sends requests to the active cluster with the request methods
+// of a pool, so the code that sends them does not see the switching.
+func ExampleGeoPool() {
+	dc1, _ := pool.New(pool.Opts[Meta]{},
+		pool.Instance[Meta]{Name: "dc1-a", Dialer: dialer("10.0.1.1:3301")})
+	dc2, _ := pool.New(pool.Opts[Meta]{},
+		pool.Instance[Meta]{Name: "dc2-a", Dialer: dialer("10.0.2.1:3301")})
+	defer func() { _ = dc1.Close() }()
+	defer func() { _ = dc2.Close() }()
+
+	src := pool.NewManualSource("dc1")
+	geo, err := pool.NewGeoPool(map[string]*pool.Pool[Meta]{"dc1": dc1, "dc2": dc2}, src,
+		pool.SwitchOpts[*pool.Pool[Meta]]{})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer func() { _ = geo.Close() }()
+
+	// The same code works with a single pool.
+	var r pool.Requester = geo
+	_, err = r.Do(tarantool.NewPingRequest(), pool.ModeRW).Get() // dc1
+	fmt.Println(err)
+
+	// The operator switches the traffic; the next requests go to dc2.
+	src.Set("dc2")
+}
+
 // waitActive waits until the switch reports the named target as active.
 func waitActive[T any](sw *pool.Switch[T], name string) {
 	for {

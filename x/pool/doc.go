@@ -19,5 +19,6 @@
 //     (Subscribe), and allows waiting for arbitrary conditions (WaitFor);
 //   - can be parked (Deactivate) and resumed (Activate), and several pools
 //     can be switched by a Switch, for example between geo-replicated
-//     clusters where only one is active.
+//     clusters where only one is active; a GeoPool is such a switch with
+//     the request methods of Pool, and the Requester interface covers both.
 package pool

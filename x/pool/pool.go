@@ -130,6 +130,11 @@ func (v *view[M]) live(i int) InstanceState[M] {
 	return st
 }
 
+// owns reports whether the connection is a ready connection of the pool.
+func (p *Pool[M]) owns(conn *tarantool.Connection) bool {
+	return conn != nil && slices.Contains(p.view.Load().conns, conn)
+}
+
 // byName returns the connection of the named ready instance.
 func (v *view[M]) byName(name string) *tarantool.Connection {
 	if i, ok := v.lay.index[name]; ok {

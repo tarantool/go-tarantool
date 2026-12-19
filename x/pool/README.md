@@ -32,6 +32,7 @@ roles and health, and routes requests to them through a pluggable balancer.
   * [Deactivate and Activate](#deactivate-and-activate)
   * [Close and Shutdown](#close-and-shutdown)
 * [Switching between clusters](#switching-between-clusters)
+  * [GeoPool](#geopool)
 * [Testing with pooltest](#testing-with-pooltest)
 * [Migration from the pool package](#migration-from-the-pool-package)
   * [API mapping](#api-mapping)
@@ -737,6 +738,44 @@ are called sequentially from the goroutine that performs switching.
 and `WaitActive` fail with `ErrClosed`; targets acquired before stay usable
 until released. `Close` does not close or park the targets: close them
 yourself.
+
+### GeoPool
+
+A `GeoPool[M]` is a `Switch` over pools with the request methods of `Pool`:
+the code that sends requests does not see the switching, and every request
+goes to the pool that is active when it is sent.
+
+```go
+geo, err := pool.NewGeoPool(map[string]*pool.Pool[Meta]{"dc1": dc1, "dc2": dc2},
+	src, pool.SwitchOpts[*pool.Pool[Meta]]{})
+if err != nil {
+	return err
+}
+defer func() { _ = geo.Close() }()
+
+geo.Do(req1, pool.ModeRW) // The master of dc1.
+// The source switches dc1 to dc2.
+geo.Do(req2, pool.ModeRW) // The master of dc2.
+```
+
+`Pool` and `GeoPool` implement the `Requester` interface: `Do`, `DoRoute`,
+`Doer`, `NewStream`, `NewPrepared`, `NewWatcher` and `IsReady`. Code that
+depends on a `Requester` works with one cluster and with several alike.
+
+* A request holds the active pool only while it is sent. The previous pool is
+  parked gracefully, so requests sent to it still get their responses.
+* Without an active pool, for example while the pools are being switched,
+  requests fail with `ErrNoActiveCluster`. With `SwitchOpts.WaitForActive`
+  they wait for an active pool until the request context is done; a request
+  without a context waits without a limit.
+* A stream or a prepared statement stays on the pool where it was created: a
+  transaction must not move between clusters. After a switch its requests
+  fail once that pool is parked; create a new one then.
+* A watcher follows the active pool: after a switch it is registered on the
+  new pool, and the callback gets the current value from it, and it is
+  unregistered on the previous one.
+* `Switch()` returns the underlying switch for events, `Active` and
+  `WaitActive`. `Close` stops the switch and does not close the pools.
 
 ## Testing with pooltest
 
