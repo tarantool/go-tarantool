@@ -20,5 +20,9 @@
 //   - can be parked (Deactivate) and resumed (Activate), and several pools
 //     can be switched by a Switch, for example between geo-replicated
 //     clusters where only one is active; a GeoPool is such a switch with
-//     the request methods of Pool, and the Requester interface covers both.
+//     the request methods of Pool, and the Requester interface covers both;
+//   - can fence an instance that is connected but rejects requests (Opts.Fence),
+//     and a FailoverSource moves a GeoPool away from a cluster whose
+//     instances are mostly fenced, while an operator can switch it at any
+//     time.
 package pool

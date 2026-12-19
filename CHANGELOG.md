@@ -37,6 +37,9 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
 - Add `x/pool`, an experimental connection pool for go-tarantool v4. It
   supports typed instance metadata, pluggable balancers, role tracking and
   switching between pools. `GeoPool` routes requests to the active pool.
+  `Opts.Fence` excludes instances that reject requests without closing
+  their connections. `FailoverSource` can switch clusters based on the
+  number of fenced instances.
   `x/pool/pooltest` provides fake instances for tests without Tarantool.
   Both APIs may change in any release.
 

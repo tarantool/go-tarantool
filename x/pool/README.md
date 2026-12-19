@@ -26,6 +26,7 @@ roles and health, and routes requests to them through a pluggable balancer.
 * [Roles](#roles)
   * [Role detection](#role-detection)
   * [Multiple masters](#multiple-masters)
+* [Fencing](#fencing)
 * [Watchers](#watchers)
 * [Lifecycle](#lifecycle)
   * [Connecting](#connecting)
@@ -33,6 +34,7 @@ roles and health, and routes requests to them through a pluggable balancer.
   * [Close and Shutdown](#close-and-shutdown)
 * [Switching between clusters](#switching-between-clusters)
   * [GeoPool](#geopool)
+  * [Failover by the errors of passive clusters](#failover-by-the-errors-of-passive-clusters)
 * [Testing with pooltest](#testing-with-pooltest)
 * [Migration from the pool package](#migration-from-the-pool-package)
   * [API mapping](#api-mapping)
@@ -338,7 +340,8 @@ plan is not an error, so the caller decides what to return.
 | `HealthDown` | At least one attempt was made and the instance is unavailable now; `Err` holds the reason. The pool keeps reconnecting. |
 | `HealthParked` | The pool is deactivated and does not connect to the instance on purpose. |
 
-Only ready instances of an active pool receive requests.
+Only ready instances of an active pool receive requests. A ready instance may
+be [fenced](#fencing): it stays connected, but routed requests bypass it.
 
 ### Instance state and summary
 
@@ -349,8 +352,11 @@ value:
 * `Name`, `Meta`;
 * `Role`: the actual role reported by the instance, `RoleUnknown` unless the
   instance is ready;
-* `Health`, `Err`: the last connection or role check error;
+* `Health`, `Err`: the last connection or role check error, or the error
+  that has fenced the instance;
 * `Since`: the time of the last change of `Role` or `Health`;
+* `Fenced`, `FencedUntil`: whether the ready instance is
+  [fenced](#fencing) and when the fence expires;
 * `Attempts`: the total number of connection attempts;
 * `Failures`: consecutive failed connection attempts and role checks, reset
   when the instance becomes ready;
@@ -371,11 +377,13 @@ connection and the instance when the state is requested by `Instances`,
 conditions `InFlight` is zero and the others are the ones of the last state
 change. `InFlight` may lag behind a completed future for a moment.
 
-`Summary()` aggregates the state: `Total`, `Ready`, `Connecting`, `Down`,
-`Parked`, the total `InFlight` and the names of ready `Masters`. More than one
+`Summary()` aggregates the state: `Total`, `Ready` (fenced instances
+included), `Fenced`, `Connecting`, `Down`, `Parked`, the total `InFlight` and
+the names of ready `Masters`. More than one
 master is a reason to check the cluster.
 
-`IsReady(mode)` reports whether a ready instance can serve the mode now. The
+`IsReady(mode)` reports whether a ready instance that is not fenced can serve
+the mode now. The
 result may be stale right after the call: use it for readiness probes, not to
 decide whether to send a request.
 
@@ -393,6 +401,8 @@ returns a function that cancels the subscription.
 | `EventDown` | An instance becomes unavailable (once per outage, not on every failed attempt). |
 | `EventParked` | An instance is parked by `Deactivate`. |
 | `EventRemoved` | An instance is removed. `New` is the last known state. |
+| `EventFenced` | A ready instance is fenced. An instance that is fenced as soon as it connects gets `EventReady` with `New.Fenced` set instead. |
+| `EventUnfenced` | The fence of an instance has expired or a probe has succeeded. |
 
 ```go
 cancel := p.Subscribe(func(ev pool.Event[Meta]) {
@@ -521,6 +531,8 @@ ready master:
 * `MultiMasterReject`: write routes fail with `ErrMultipleMasters` until only
   one master remains.
 
+A fenced master is still a master of the cluster: it counts for the policy.
+
 With `MultiMasterReject` the check applies to routes with `ModeRW` and
 `ModePreferRW` in `Do`, `DoRoute`, `Doer`, `Plan`, `NewStream`, `NewPrepared`,
 `IsReady` and `WaitReady` (and so `Activate`, which waits for a master). It
@@ -529,6 +541,71 @@ does not apply to `DoOn` and to requests bound to a connection
 a request goes to its connection, because its route was checked when the
 statement was created. Only the pool state (closed or deactivated) applies to
 it.
+
+## Fencing
+
+An instance may be connected and healthy but refuse to serve requests, for
+example an instance of a passive geo-replicated cluster, or an instance of an
+active cluster that has lost its coordinator and considers itself passive.
+The instance decides it by itself and rejects reads and writes with an error;
+the application learns it only from that error. `Opts.Fence` makes the pool
+bypass such an instance without a reconnection:
+
+```go
+isPassive := func(err error) bool {
+	var se tarantool.ServerError
+	return errors.As(err, &se) && strings.Contains(se.Msg, "cluster is passive")
+}
+
+p, err := pool.New(pool.Opts[Meta]{Fence: pool.FenceOpts{
+	IsFenced: isPassive,
+	// 1s, 2s, 4s and so on while the instance keeps rejecting requests.
+	Backoff: pool.ExponentialBackoff{Min: time.Second, Max: time.Minute},
+	// Optional: checks a fenced instance instead of a request, see below.
+	Probe: func(ctx context.Context, conn *tarantool.Connection) error {
+		_, err := conn.Do(tarantool.NewCallRequest("app.check_serving").
+			Context(ctx)).Get()
+		return err
+	},
+}}, instances...)
+```
+
+* The pool wraps the futures of requests. When a request fails with an error
+  for which `IsFenced` reports true, the instance that served it is fenced:
+  it stays ready and connected, but `Do`, `DoRoute`, `Doer`, `Plan`,
+  `NewStream` and `NewPrepared` bypass it, as they bypass an instance that is
+  down. Reads go to other replicas, `ModePreferRO` falls back to the master,
+  and the cluster stays where it is.
+* A fence lasts for `Backoff.Next(n)`, where `n` is the number of the
+  fencing in a row (`ExponentialBackoff` from 1s to 30s by default). Then the
+  instance returns to routing, and the next request checks it again: an
+  instance that keeps rejecting requests gets almost none of them. A request
+  that succeeds ends the series.
+* With `Probe` the pool checks the instance itself when a fence expires and
+  extends the fence on an error of `IsFenced`, so requests do not reach the
+  instance until it serves them. A new connection is probed as well before it
+  gets requests: an instance that rejects requests is ready and fenced from
+  the start. `Probe` is limited by `Opts.CheckTimeout`. Pick a request that
+  fails with the same error as the requests of the application do.
+* `DoOn` and requests bound to a connection that are sent through the pool,
+  such as executions of a prepared statement, still reach a fenced instance,
+  and their errors fence it too. Requests of a stream go to its connection
+  directly: the pool does not see them.
+* A fence lasts while the connection does: an instance that goes down or is
+  parked is not fenced when it connects again.
+* The state is visible in `InstanceState.Fenced` and `FencedUntil`,
+  `Summary.Fenced`, `EventFenced` and `EventUnfenced`, and in the logs.
+  `IsReady`, `WaitReady` and `HasMaster` do not count fenced instances.
+
+A pool learns about fencing only from results that are read: `Get`,
+`GetTyped` and `GetResponse` of the futures. A future that is only released
+or waited for by `WaitChan` is not seen. Without `Opts.Fence` futures are
+not wrapped and requests cost nothing extra; with it every routed request
+allocates one wrapper.
+
+When instances can publish their state, for example by `box.broadcast`, a
+`RoleDetector` or a watcher is a better source than errors. Fencing covers
+the case when the only signal is the error.
 
 ## Watchers
 
@@ -606,13 +683,17 @@ logs changes an operator needs to see, with the `LogMsg*` messages and the
 | Info | `LogMsgInstanceRecovered` | an unavailable instance is ready again, with the downtime |
 | Debug | `LogMsgInstanceReady` | an instance is ready for the first time or after `Activate` |
 | Info | `LogMsgRoleChanged` | a ready instance changes its role |
+| Warn | `LogMsgInstanceFenced` | an instance is fenced, with the error and `LogKeyFencedFor` |
+| Debug | `LogMsgInstanceStillFenced` | the next fencing in a row, or a probe extends the fence |
+| Debug | `LogMsgInstanceFenceExpired` | a fence expires without a probe: the next request checks the instance |
+| Info | `LogMsgInstanceUnfenced` | a request or a probe to a fenced instance has succeeded |
 | Warn | `LogMsgMultipleMasters` | more than one ready master appears, with their names |
 | Info | `LogMsgMultipleMastersResolved` | at most one ready master remains |
 | Info | `LogMsgInstanceAdded`, `LogMsgInstanceRemoved` | `Add` and `Remove` |
 | Info | `LogMsgPoolDeactivated`, `LogMsgPoolActivated`, `LogMsgPoolClosed` | the pool lifecycle |
 
 An outage is logged once when it starts and once when it ends, not on every
-attempt. Records of an instance have the `LogKeyInstance` name and the
+attempt, and so is a series of fencings. Records of an instance have the `LogKeyInstance` name and the
 `LogKeyAddress` of its last connection.
 
 ### Deactivate and Activate
@@ -623,7 +704,9 @@ connections are closed gracefully and the pool does not reconnect until
 pool keeps its composition, subscribers and watchers.
 
 `Activate(ctx)` resumes a parked pool: instances become connecting again. It
-waits until a master is ready or `ctx` expires.
+waits until a master is ready or `ctx` expires. A fenced master counts: the
+pool is connected, and whether the cluster serves requests is up to the
+cluster.
 
 A `Switch` does both for the pools of passive clusters.
 
@@ -677,7 +760,11 @@ then every change until `ctx` is done; `ok` is false when no target is active.
 controlled by `Set(name)`; an empty name means no active target. A source may
 implement `SwitchSignaler`: if a callback of `Switch.Do` returns an error for
 which `IsSwitchSignal` reports true (for example, "DML is blocked, cluster is
-passive"), `Do` calls `Recheck` without waiting for the next poll.
+passive"), `Do` calls `Recheck` without waiting for the next poll. A source
+may implement `ErrorReporter` to receive every error of `Switch.Do` and of
+`GeoPool` requests together with the target that served the call.
+`FailoverSource` follows the fenced instances of the pools, see
+[below](#failover-by-the-errors-of-passive-clusters).
 
 **Targets.** If a target implements `Switchable` (`Pool` does), the switch
 activates it before it becomes active and parks it with `Deactivate` when it
@@ -777,6 +864,71 @@ depends on a `Requester` works with one cluster and with several alike.
 * `Switch()` returns the underlying switch for events, `Active` and
   `WaitActive`. `Close` stops the switch and does not close the pools.
 
+### Failover by the errors of passive clusters
+
+`FailoverSource[M]` is a source for clusters that decide by themselves
+whether they serve requests, when the application has no status to follow
+and learns it only from the errors of requests. An operator switches the
+clusters by `Set`, for example from an HTTP handler, and the source moves
+away from a cluster that has become passive by itself.
+
+```go
+// The pools fence the instances that reject requests.
+opts := pool.Opts[Meta]{Fence: pool.FenceOpts{IsFenced: isPassive, Probe: probe}}
+dc1, _ := pool.New(opts, dc1Instances...)
+dc2, _ := pool.New(opts, dc2Instances...)
+pools := map[string]*pool.Pool[Meta]{"dc1": dc1, "dc2": dc2}
+
+src, err := pool.NewFailoverSource(pools, []string{"dc1", "dc2"}, "dc1",
+	pool.FailoverOpts{RetryAfter: 10 * time.Second, Logger: logger})
+if err != nil {
+	return err
+}
+geo, err := pool.NewGeoPool(pools, src, pool.SwitchOpts[*pool.Pool[Meta]]{})
+if err != nil {
+	return err
+}
+
+// The operator switches the clusters: POST /switch?to=dc2.
+http.HandleFunc("POST /switch", func(_ http.ResponseWriter, r *http.Request) {
+	src.Set(r.URL.Query().Get("to"))
+})
+```
+
+* **A cluster is passive as a whole, not by one instance.** A single
+  instance that has lost its coordinator is fenced by its pool, and its
+  cluster stays active. The source moves away when `FailoverOpts.IsPassive`
+  reports true for the `Summary` of the active pool: by default
+  (`MostFenced`) when most of its ready instances are fenced. A cluster whose
+  instances are down is not passive: it may be just unreachable from this
+  application instance.
+* **The next cluster is checked by its own responses.** The source tries the
+  clusters in the given order. The pool of the next cluster is parked and
+  knows nothing about it until the switch activates it; then its instances
+  are fenced by the requests, or by `Probe` before any request.
+* **No bouncing.** A cluster that has been found passive is not made active
+  automatically for `FailoverOpts.RetryAfter` (5 seconds by default). If the
+  next cluster is passive too, for example in the middle of a switchover when
+  replication has not caught up yet, no cluster is active: requests fail with
+  `ErrNoActiveCluster` or wait with `SwitchOpts.WaitForActive`. After
+  `RetryAfter` the clusters are tried again. With `Probe` a passive cluster is
+  found out before it gets a single request.
+* **The operator decides.** `Set(name)` makes the cluster active at any
+  time, forgets the clusters found passive and keeps the choice for
+  `RetryAfter` even if the cluster turns out passive. `Set("")` makes no
+  cluster active, and the source does not pick one by itself until the next
+  `Set`.
+
+Safety is the business of the clusters: they must reject the requests they
+cannot serve, reads included. The source cares only about availability.
+Application instances decide independently, so for a moment one of them may
+send requests to the previous cluster and another one to the next; the
+passive cluster rejects them.
+
+The source logs `LogMsgFailoverPassive` when it leaves a passive cluster and
+`LogMsgFailoverNoTarget` when every cluster is passive; the `Switch` logs and
+events show the switching itself.
+
 ## Testing with pooltest
 
 The `github.com/tarantool/go-tarantool/v3/x/pool/pooltest` package provides
@@ -784,7 +936,8 @@ fake instances that speak enough IPROTO for a pool, so code that uses the
 pool can be tested without Tarantool. A fake instance:
 
 * answers every request with an empty successful response, and `CALL` and
-  `EVAL` with the result set by `SetResult`;
+  `EVAL` with the result set by `SetResult`, or with the error set by
+  `SetError`, for example the error of a passive cluster;
 * reports its role through `box.status` (`SetReadOnly`), so the default
   detector works;
 * delivers values of `Broadcast` to watchers;
@@ -967,6 +1120,11 @@ The prototype does not implement or simplifies the following:
   replaced, so it emits `EventMetaChanged` even if the metadata has not
   changed. It applies the changes one by one, not atomically.
 * `Activate` always waits for a ready master (`ModeRW`).
+* Fencing sees only the results that are read from futures. A probe runs in
+  a goroutine of a timer that `Close` does not wait for; it is canceled with
+  the instance.
+* `FailoverSource` knows only the pools of this application instance: other
+  application instances may decide differently for a moment.
 * An instance whose role check fails or whose status is not `running` is
   reconnected: its connection is closed immediately, not gracefully.
 * `Opts.OnConnect` has no timeout of its own: its context is canceled only by

@@ -145,11 +145,19 @@ type InstanceState[M any] struct {
 	Role Role
 	// Health is the connection state.
 	Health Health
-	// Err is the last connection or role check error. For a closed
-	// connection it wraps the reason reported by the connection, if any.
+	// Err is the last connection or role check error, or the error that
+	// fenced the instance. For a closed connection it wraps the reason
+	// reported by the connection, if any.
 	Err error
 	// Since is the time of the last Role or Health change.
 	Since time.Time
+	// Fenced reports whether the ready instance is excluded from routing
+	// because it rejects requests, see Opts.Fence. Requests bound to its
+	// connection and DoOn still reach it.
+	Fenced bool
+	// FencedUntil is the time when the fence expires. It is zero unless
+	// the instance is fenced.
+	FencedUntil time.Time
 
 	// Attempts is the total number of connection attempts. Like Failures
 	// and Err, it is read from the instance when the state is requested,
@@ -177,8 +185,10 @@ type InstanceState[M any] struct {
 type Summary struct {
 	// Total is the number of instances in the pool.
 	Total int
-	// Ready is the number of ready instances.
+	// Ready is the number of ready instances, fenced ones included.
 	Ready int
+	// Fenced is the number of ready instances that are fenced.
+	Fenced int
 	// Connecting is the number of instances without a finished first
 	// connection attempt.
 	Connecting int
@@ -211,6 +221,10 @@ const (
 	EventParked
 	// EventRemoved is sent when an instance is removed.
 	EventRemoved
+	// EventFenced is sent when a ready instance is fenced, see Opts.Fence.
+	EventFenced
+	// EventUnfenced is sent when a fenced instance returns to routing.
+	EventUnfenced
 )
 
 // String returns an event kind name.
@@ -230,6 +244,10 @@ func (k EventKind) String() string {
 		return "parked"
 	case EventRemoved:
 		return "removed"
+	case EventFenced:
+		return "fenced"
+	case EventUnfenced:
+		return "unfenced"
 	default:
 		return fmt.Sprintf("EventKind(%d)", uint8(k))
 	}

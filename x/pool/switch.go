@@ -36,6 +36,16 @@ type SwitchSignaler interface {
 	IsSwitchSignal(err error) bool
 }
 
+// ErrorReporter is an optional interface of an ActiveSource. Switch.Do and
+// the requests of a GeoPool report the errors of calls to it together with
+// the target that served the call, so the source may move the active target,
+// for example away from a cluster that has become passive.
+type ErrorReporter interface {
+	// ReportError receives an error of a call to the target. It must not
+	// block.
+	ReportError(target string, err error)
+}
+
 // Switchable is an optional interface of a Switch target. Pool implements
 // it; a vshard router or a crud client may implement it too.
 type Switchable interface {
@@ -251,12 +261,28 @@ func (s *Switch[T]) Do(ctx context.Context, fn func(name string, target T) error
 	defer release()
 
 	err = fn(name, target)
-	if err != nil {
-		if sig, ok := s.src.(SwitchSignaler); ok && sig.IsSwitchSignal(err) {
-			s.src.Recheck()
-		}
-	}
+	s.report(name, err)
 	return err
+}
+
+// reports tells whether the source wants the errors of calls.
+func (s *Switch[T]) reports() bool {
+	_, rep := s.src.(ErrorReporter)
+	_, sig := s.src.(SwitchSignaler)
+	return rep || sig
+}
+
+// report passes an error of a call to the target to the source.
+func (s *Switch[T]) report(target string, err error) {
+	if err == nil {
+		return
+	}
+	if rep, ok := s.src.(ErrorReporter); ok {
+		rep.ReportError(target, err)
+	}
+	if sig, ok := s.src.(SwitchSignaler); ok && sig.IsSwitchSignal(err) {
+		s.src.Recheck()
+	}
 }
 
 // Active returns the active target name.

@@ -88,11 +88,13 @@ func benchView(states []InstanceState[zone], bal Balancer[zone]) *view[zone] {
 	lay := &layout[zone]{index: make(map[string]int, n)}
 	v := &view[zone]{lay: lay, states: states, conns: make([]*tarantool.Connection, n)}
 	for i, st := range states {
-		lay.ends = append(lay.ends, &endpoint[zone]{st: st})
+		e := &endpoint[zone]{st: st}
+		lay.ends = append(lay.ends, e)
 		lay.index[st.Name] = i
 		conn := &tarantool.Connection{}
 		v.conns[i] = conn
 		v.ready = append(v.ready, conn)
+		v.readyEnds = append(v.readyEnds, e)
 	}
 	v.picker = bal.Build(Snapshot[zone]{Instances: states})
 	v.first, _ = v.picker.(FirstPicker)
@@ -108,7 +110,7 @@ func BenchmarkViewPick(b *testing.B) {
 			b.ReportAllocs()
 			b.RunParallel(func(pb *testing.PB) {
 				for pb.Next() {
-					if _, err := v.pick(Route{Mode: ModeRO}, nil); err != nil {
+					if _, _, err := v.pick(Route{Mode: ModeRO}, nil); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -133,7 +135,7 @@ func BenchmarkViewPickFallback(b *testing.B) {
 			for b.Loop() {
 				// The master is the only live connection: prefer_ro walks
 				// all replicas first.
-				if _, err := v.pick(Route{Mode: ModePreferRO}, nil); err != nil {
+				if _, _, err := v.pick(Route{Mode: ModePreferRO}, nil); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -268,7 +270,7 @@ func BenchmarkPickDuringChurn(b *testing.B) {
 			b.ResetTimer()
 			b.RunParallel(func(pb *testing.PB) {
 				for pb.Next() {
-					if _, err := p.view.Load().pick(Route{Mode: ModeRO}, nil); err != nil {
+					if _, _, err := p.view.Load().pick(Route{Mode: ModeRO}, nil); err != nil {
 						b.Error(err)
 						return
 					}

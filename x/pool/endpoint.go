@@ -215,7 +215,9 @@ func (p *Pool[M]) serve(e *endpoint[M], conn *tarantool.Connection,
 		p.markDown(e, err)
 		return exitFail, false
 	}
-	p.markReady(e, conn, role, latency)
+	// An instance that rejects requests is ready but fenced from the start,
+	// so not a single request is sent to it.
+	p.markReady(e, conn, role, latency, p.probe(e, conn))
 	p.syncWatchers(e, conn)
 	// Runs after the connection is closed: deferred calls run in reverse
 	// order.
@@ -407,7 +409,7 @@ func (p *Pool[M]) onPushedRole(e *endpoint[M], conn *tarantool.Connection, role 
 
 //
 // State transitions. All of them except a repeated failure publish a new
-// view.
+// view. Fencing is in fence.go.
 //
 
 func (e *endpoint[M]) setErr(err error) {
@@ -481,12 +483,17 @@ func (p *Pool[M]) logEventLocked(e *endpoint[M], kind EventKind, old InstanceSta
 			p.log.Debug(LogMsgInstanceReady,
 				e.logAttrs(slog.String(LogKeyRole, st.Role.String()))...)
 		}
+		if st.Fenced {
+			p.logFenceEventLocked(e, EventFenced)
+		}
 	case EventRoleChanged:
 		p.log.Info(LogMsgRoleChanged, e.logAttrs(
 			slog.String(LogKeyRole, st.Role.String()),
 			slog.String(LogKeyOldRole, old.Role.String()))...)
 	case EventDown:
 		p.log.Warn(LogMsgInstanceDown, e.logAttrs(slog.Any(LogKeyError, st.Err))...)
+	case EventFenced, EventUnfenced:
+		p.logFenceEventLocked(e, kind)
 	default:
 	}
 }
@@ -496,6 +503,7 @@ func (p *Pool[M]) detachLocked(e *endpoint[M], health Health, err error, kind Ev
 	e.conn = nil
 	p.updateLocked(e, kind, func(st *InstanceState[M]) {
 		e.setErr(err)
+		e.clearFence(st)
 		st.Health = health
 		st.Role = RoleUnknown
 	})
@@ -520,13 +528,16 @@ func (p *Pool[M]) markDown(e *endpoint[M], err error) {
 	p.updateLocked(e, EventDown, func(st *InstanceState[M]) {
 		e.failures.Add(1)
 		e.setErr(err)
+		e.clearFence(st)
 		st.Health = HealthDown
 		st.Role = RoleUnknown
 	})
 }
 
+// markReady makes the endpoint ready with the connection. A non-nil fenceErr
+// fences it at once.
 func (p *Pool[M]) markReady(e *endpoint[M], conn *tarantool.Connection, role Role,
-	latency time.Duration) {
+	latency time.Duration, fenceErr error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -538,11 +549,15 @@ func (p *Pool[M]) markReady(e *endpoint[M], conn *tarantool.Connection, role Rol
 	p.updateLocked(e, EventReady, func(st *InstanceState[M]) {
 		e.failures.Store(0)
 		e.setErr(nil)
+		e.clearFence(st)
 		st.Health = HealthReady
 		st.Role = role
 		st.ConnectedAt = time.Now()
 		st.CheckLatency = latency
 		st.Server = ServerInfo{Protocol: conn.ProtocolInfo()}
+		if fenceErr != nil {
+			p.armFenceLocked(e, conn, fenceErr, st)
+		}
 	})
 }
 

@@ -78,10 +78,12 @@ type view[M any] struct {
 	states []InstanceState[M]
 	conns  []*tarantool.Connection
 	// ready are the connections of the instances the picker was built from,
-	// in the order of Snapshot.Instances.
-	ready  []*tarantool.Connection
-	picker Picker
-	first  FirstPicker // nil if the picker has no fast path
+	// in the order of Snapshot.Instances, and readyEnds are their endpoints.
+	// Fenced instances are not among them.
+	ready     []*tarantool.Connection
+	readyEnds []*endpoint[M]
+	picker    Picker
+	first     FirstPicker // nil if the picker has no fast path
 	// levels is the picker of the built-in balancers. It selects instances
 	// by their indexes in ready, without lookups by name and allocations.
 	levels  *levelPicker
@@ -135,14 +137,6 @@ func (p *Pool[M]) owns(conn *tarantool.Connection) bool {
 	return conn != nil && slices.Contains(p.view.Load().conns, conn)
 }
 
-// byName returns the connection of the named ready instance.
-func (v *view[M]) byName(name string) *tarantool.Connection {
-	if i, ok := v.lay.index[name]; ok {
-		return v.conns[i]
-	}
-	return nil
-}
-
 // endpoint is a pool member served by its own goroutine.
 type endpoint[M any] struct {
 	inst Instance[M]
@@ -177,6 +171,13 @@ type endpoint[M any] struct {
 	// pushSeq counts role pushes, so a periodic check that started before a
 	// push does not overwrite the newer pushed role.
 	pushSeq uint64
+	// fences counts the fencings in a row. A request that succeeds reads it
+	// without the lock to reset it, so it is atomic.
+	fences atomic.Uint32
+	// fenceSeq identifies the current fence: it changes when a fence is set
+	// or cleared, so an expired timer of an old fence does nothing.
+	fenceSeq   uint64
+	fenceTimer *time.Timer
 }
 
 // New creates a pool and starts connecting to the instances in background.
@@ -419,9 +420,9 @@ func (p *Pool[M]) DoRoute(req tarantool.Request, r Route) tarantool.Future {
 		if err := v.err(); err != nil {
 			return tarantool.NewFutureWithErr(req, err)
 		}
-		for _, conn := range v.conns {
+		for i, conn := range v.conns {
 			if conn != nil && conn == cr.Conn() {
-				return conn.Do(req)
+				return p.do(v.lay.ends[i], conn, req)
 			}
 		}
 		return tarantool.NewFutureWithErr(req, ErrUnknownInstance)
@@ -430,11 +431,11 @@ func (p *Pool[M]) DoRoute(req tarantool.Request, r Route) tarantool.Future {
 	if err := p.routeErr(v, r); err != nil {
 		return tarantool.NewFutureWithErr(req, err)
 	}
-	conn, err := v.pick(r, req)
+	conn, e, err := v.pick(r, req)
 	if err != nil {
 		return tarantool.NewFutureWithErr(req, err)
 	}
-	return conn.Do(req)
+	return p.do(e, conn, req)
 }
 
 // routeErr reports whether the view may serve the route at all. Every way
@@ -450,11 +451,13 @@ func (p *Pool[M]) routeErr(v *view[M], r Route) error {
 	return nil
 }
 
-func (v *view[M]) pick(r Route, req tarantool.Request) (*tarantool.Connection, error) {
+// pick selects a connection for the route and returns it with its endpoint.
+func (v *view[M]) pick(r Route, req tarantool.Request) (*tarantool.Connection, *endpoint[M],
+	error) {
 	if v.levels != nil {
 		if i, ok := v.levels.firstIndex(r.Mode); ok {
 			if conn := v.ready[i]; !conn.ClosedNow() {
-				return conn, nil
+				return conn, v.readyEnds[i], nil
 			}
 		}
 		return v.pickLevels(r.Mode)
@@ -463,8 +466,8 @@ func (v *view[M]) pick(r Route, req tarantool.Request) (*tarantool.Connection, e
 	info := PickInfo{Route: r, Request: req}
 	if v.first != nil {
 		if c, ok := v.first.First(info); ok {
-			if conn := v.byName(c.Name); conn != nil && !conn.ClosedNow() {
-				return conn, nil
+			if conn, e := v.routable(c.Name); conn != nil && !conn.ClosedNow() {
+				return conn, e, nil
 			}
 		}
 	}
@@ -472,31 +475,43 @@ func (v *view[M]) pick(r Route, req tarantool.Request) (*tarantool.Connection, e
 }
 
 // pickLevels walks the plan of the built-in picker without allocations.
-func (v *view[M]) pickLevels(mode Mode) (*tarantool.Connection, error) {
-	var found *tarantool.Connection
+func (v *view[M]) pickLevels(mode Mode) (*tarantool.Connection, *endpoint[M], error) {
+	found := -1
 	v.levels.walk(mode, func(i int) bool {
-		if conn := v.ready[i]; !conn.ClosedNow() {
-			found = conn
+		if !v.ready[i].ClosedNow() {
+			found = i
 			return false
 		}
 		return true
 	})
-	if found == nil {
-		return nil, fmt.Errorf("%w: mode %s", ErrNoInstance, mode)
+	if found < 0 {
+		return nil, nil, fmt.Errorf("%w: mode %s", ErrNoInstance, mode)
 	}
-	return found, nil
+	return v.ready[found], v.readyEnds[found], nil
 }
 
 // pickPlan walks the whole plan of a custom picker. It is a separate
 // function: a range over an iterator moves the results of the enclosing
 // function to the heap, and the fast path in pick must not allocate.
-func (v *view[M]) pickPlan(info PickInfo) (*tarantool.Connection, error) {
+func (v *view[M]) pickPlan(info PickInfo) (*tarantool.Connection, *endpoint[M], error) {
 	for c := range v.picker.Plan(info) {
-		if conn := v.byName(c.Name); conn != nil && !conn.ClosedNow() {
-			return conn, nil
+		if conn, e := v.routable(c.Name); conn != nil && !conn.ClosedNow() {
+			return conn, e, nil
 		}
 	}
-	return nil, fmt.Errorf("%w: mode %s", ErrNoInstance, info.Route.Mode)
+	return nil, nil, fmt.Errorf("%w: mode %s", ErrNoInstance, info.Route.Mode)
+}
+
+// routable returns the connection of the named instance and its endpoint if
+// the instance may get routed requests: it is ready and not fenced. A custom
+// picker is built without fenced instances, but a balancer may keep its own
+// list of names.
+func (v *view[M]) routable(name string) (*tarantool.Connection, *endpoint[M]) {
+	i, ok := v.lay.index[name]
+	if !ok || v.states[i].Fenced {
+		return nil, nil
+	}
+	return v.conns[i], v.lay.ends[i]
 }
 
 // DoOn sends the request to the named instance.
@@ -513,7 +528,7 @@ func (p *Pool[M]) DoOn(req tarantool.Request, name string) tarantool.Future {
 	if conn == nil {
 		return tarantool.NewFutureWithErr(req, fmt.Errorf("%w: %q", ErrInstanceNotReady, name))
 	}
-	return conn.Do(req)
+	return p.do(v.lay.ends[i], conn, req)
 }
 
 // Doer returns a tarantool.Doer that sends requests by the route.
@@ -557,17 +572,18 @@ func (p *Pool[M]) Plan(r Route) (iter.Seq[Attempt], error) {
 				if conn.ClosedNow() {
 					return true
 				}
-				return yield(Attempt{Name: v.levels.names[i], Doer: conn})
+				return yield(Attempt{Name: v.levels.names[i],
+					Doer: p.doer(v.readyEnds[i], conn)})
 			})
 		}, nil
 	}
 	return func(yield func(Attempt) bool) {
 		for c := range v.picker.Plan(PickInfo{Route: r}) {
-			conn := v.byName(c.Name)
+			conn, e := v.routable(c.Name)
 			if conn == nil || conn.ClosedNow() {
 				continue
 			}
-			if !yield(Attempt{Name: c.Name, Doer: conn, Done: c.Done}) {
+			if !yield(Attempt{Name: c.Name, Doer: p.doer(e, conn), Done: c.Done}) {
 				return
 			}
 		}
@@ -580,7 +596,7 @@ func (p *Pool[M]) NewStream(r Route) (*tarantool.Stream, error) {
 	if err := p.routeErr(v, r); err != nil {
 		return nil, err
 	}
-	conn, err := v.pick(r, nil)
+	conn, _, err := v.pick(r, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -593,7 +609,7 @@ func (p *Pool[M]) NewPrepared(expr string, r Route) (*tarantool.Prepared, error)
 	if err := p.routeErr(v, r); err != nil {
 		return nil, err
 	}
-	conn, err := v.pick(r, nil)
+	conn, _, err := v.pick(r, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -652,6 +668,9 @@ func (p *Pool[M]) Summary() Summary {
 		switch st.Health {
 		case HealthReady:
 			s.Ready++
+			if st.Fenced {
+				s.Fenced++
+			}
 			if st.Role == RoleMaster {
 				s.Masters = append(s.Masters, st.Name)
 			}
@@ -669,13 +688,14 @@ func (p *Pool[M]) Summary() Summary {
 // IsReady reports whether a ready instance can serve the mode now. The
 // result may be stale right after the call; use it for readiness probes.
 func (p *Pool[M]) IsReady(mode Mode) bool {
-	return p.readyFor(p.view.Load(), mode)
+	return p.readyFor(p.view.Load(), mode, false)
 }
 
 // readyFor reports whether the view may serve the mode and has a ready
-// instance for it.
-func (p *Pool[M]) readyFor(v *view[M], mode Mode) bool {
-	return p.routeErr(v, Route{Mode: mode}) == nil && readyFor[M](mode)(slices.Values(v.states))
+// instance for it. A fenced instance counts only if withFenced is true.
+func (p *Pool[M]) readyFor(v *view[M], mode Mode, withFenced bool) bool {
+	return p.routeErr(v, Route{Mode: mode}) == nil &&
+		readyFor[M](mode, withFenced)(slices.Values(v.states))
 }
 
 // WaitFor waits until cond is true for the pool state. The condition is
@@ -712,7 +732,7 @@ func (p *Pool[M]) waitFor(ctx context.Context, cond func(*view[M]) bool) error {
 // WaitReady waits until a ready instance can serve the mode and the route
 // policies allow it.
 func (p *Pool[M]) WaitReady(ctx context.Context, mode Mode) error {
-	return p.waitFor(ctx, func(v *view[M]) bool { return p.readyFor(v, mode) })
+	return p.waitFor(ctx, func(v *view[M]) bool { return p.readyFor(v, mode, false) })
 }
 
 // WaitInstance waits until the named instance is ready.
@@ -761,7 +781,8 @@ func (p *Pool[M]) Deactivate(ctx context.Context) error {
 }
 
 // Activate resumes a parked pool and waits until a master is ready or ctx
-// expires.
+// expires. A fenced master counts: the pool is connected, and whether its
+// cluster serves requests is up to the cluster.
 func (p *Pool[M]) Activate(ctx context.Context) error {
 	p.mu.Lock()
 	switch p.state {
@@ -778,7 +799,7 @@ func (p *Pool[M]) Activate(ctx context.Context) error {
 	}
 	p.mu.Unlock()
 
-	return p.WaitReady(ctx, ModeRW)
+	return p.waitFor(ctx, func(v *view[M]) bool { return p.readyFor(v, ModeRW, true) })
 }
 
 // Close closes all connections immediately and stops the pool.
@@ -918,11 +939,17 @@ func (p *Pool[M]) publishLocked() {
 		v.states[i] = e.st
 		if e.st.Health == HealthReady && e.conn != nil && p.state == stateActive {
 			v.conns[i] = e.conn
-			ready = append(ready, e.st)
-			v.ready = append(v.ready, e.conn)
+			// A fenced master is still a master of the cluster: it counts
+			// for the multiple masters policy.
 			if e.st.Role == RoleMaster {
 				v.masters++
 			}
+			if e.st.Fenced {
+				continue
+			}
+			ready = append(ready, e.st)
+			v.ready = append(v.ready, e.conn)
+			v.readyEnds = append(v.readyEnds, e)
 		}
 	}
 	v.picker = p.opts.Balancer.Build(Snapshot[M]{Instances: ready})

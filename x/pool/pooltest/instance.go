@@ -42,7 +42,12 @@ type Instance struct {
 	conns  map[*conn]struct{}
 	values map[string]*value
 	result []any
-	served map[iproto.Type]int
+	// errCode and errMsg are the error of CALL and EVAL requests if
+	// failing is set.
+	failing bool
+	errCode iproto.Error
+	errMsg  string
+	served  map[iproto.Type]int
 }
 
 // value is a broadcast value with its version.
@@ -99,13 +104,26 @@ func (i *Instance) Broadcast(key string, data any) {
 	}
 }
 
-// SetResult sets the result of CALL and EVAL requests. They return an empty
-// result by default. Other requests, SELECT included, always return an empty
-// result, so a connection loads an empty schema.
+// SetResult sets the result of CALL and EVAL requests and clears an error
+// set by SetError. They return an empty result by default. Other requests,
+// SELECT included, always return an empty result, so a connection loads an
+// empty schema.
 func (i *Instance) SetResult(data ...any) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.result = data
+	i.failing = false
+}
+
+// SetError makes CALL and EVAL requests fail with a server error with the
+// code and the message, as Tarantool does, for example, for a cluster that
+// has become passive. SetResult clears it.
+func (i *Instance) SetError(code iproto.Error, msg string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.failing = true
+	i.errCode = code
+	i.errMsg = msg
 }
 
 // Down closes all connections to the instance and makes new ones fail.
@@ -314,6 +332,9 @@ func (c *conn) handle(frame []byte) error {
 		var data []any
 		switch rtype {
 		case iproto.IPROTO_CALL, iproto.IPROTO_CALL_16, iproto.IPROTO_EVAL:
+			if c.i.failing {
+				return c.respondError(sync, c.i.errCode, c.i.errMsg)
+			}
 			data = c.i.result
 		default:
 		}
@@ -383,6 +404,26 @@ func (c *conn) respond(sync uint64, data []any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.writeLocked(iproto.IPROTO_OK, sync, body.Bytes())
+	return nil
+}
+
+// respondError answers a request with a server error.
+func (c *conn) respondError(sync uint64, code iproto.Error, msg string) error {
+	var body bytes.Buffer
+	e := msgpack.NewEncoder(&body)
+	if err := e.EncodeMapLen(1); err != nil {
+		return err
+	}
+	if err := e.EncodeUint(uint64(iproto.IPROTO_ERROR_24)); err != nil {
+		return err
+	}
+	if err := e.EncodeString(msg); err != nil {
+		return err
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.writeLocked(iproto.IPROTO_TYPE_ERROR|iproto.Type(code), sync, body.Bytes())
 	return nil
 }
 

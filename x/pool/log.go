@@ -18,6 +18,20 @@ const (
 	LogMsgInstanceStillDown = "instance is still unavailable"
 	// LogMsgRoleChanged is logged when a ready instance changes its role.
 	LogMsgRoleChanged = "instance role changed"
+	// LogMsgInstanceFenced is logged when an instance is fenced, see
+	// Opts.Fence. While it keeps rejecting requests, the next fencings are
+	// logged at the debug level as LogMsgInstanceStillFenced.
+	LogMsgInstanceFenced = "instance is fenced"
+	// LogMsgInstanceStillFenced is logged at the debug level when an
+	// instance is fenced again in a row or a probe extends its fence.
+	LogMsgInstanceStillFenced = "instance is still fenced"
+	// LogMsgInstanceFenceExpired is logged at the debug level when the
+	// fence of an instance expires without a probe: the next request checks
+	// the instance.
+	LogMsgInstanceFenceExpired = "instance fence expired"
+	// LogMsgInstanceUnfenced is logged when a fenced instance is known to
+	// serve requests again: a request or a probe has succeeded.
+	LogMsgInstanceUnfenced = "instance is not fenced anymore"
 	// LogMsgMultipleMasters is logged when more than one ready master
 	// appears.
 	LogMsgMultipleMasters = "multiple masters"
@@ -56,6 +70,13 @@ const (
 	// LogMsgSwitchDeactivateFailed is logged when a target fails to park;
 	// the Switch retries later.
 	LogMsgSwitchDeactivateFailed = "failed to deactivate a target"
+
+	// LogMsgFailoverPassive is logged when a FailoverSource finds the
+	// active cluster passive and moves away from it.
+	LogMsgFailoverPassive = "active cluster is passive"
+	// LogMsgFailoverNoTarget is logged when a FailoverSource finds every
+	// cluster passive: none is active until FailoverOpts.RetryAfter passes.
+	LogMsgFailoverNoTarget = "no cluster can be active"
 )
 
 // Keys of the attributes of the pool and switch logs.
@@ -76,6 +97,8 @@ const (
 	LogKeyFailures = "failures"
 	// LogKeyDowntime is how long the instance was unavailable.
 	LogKeyDowntime = "downtime"
+	// LogKeyFencedFor is how long the instance stays fenced.
+	LogKeyFencedFor = "fenced_for"
 	// LogKeyMasters are the names of the ready masters.
 	LogKeyMasters = "masters"
 	// LogKeyPolicy is the multiple masters policy.
@@ -86,4 +109,8 @@ const (
 	LogKeyKey = "key"
 	// LogKeyTarget is the name of a Switch target.
 	LogKeyTarget = "target"
+	// LogKeyFenced is the number of fenced instances.
+	LogKeyFenced = "fenced"
+	// LogKeyReady is the number of ready instances.
+	LogKeyReady = "ready"
 )

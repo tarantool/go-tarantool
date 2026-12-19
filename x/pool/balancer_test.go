@@ -149,7 +149,7 @@ func TestViewPick_DoesNotAllocate(t *testing.T) {
 	v := benchView(benchStates(3), RoundRobin[zone]())
 	closed := closedConn(t)
 	assert.Zero(t, testing.AllocsPerRun(100, func() {
-		_, _ = v.pick(Route{Mode: ModeRO}, nil)
+		_, _, _ = v.pick(Route{Mode: ModeRO}, nil)
 	}), "the fast path")
 
 	for i := range v.ready {
@@ -157,10 +157,10 @@ func TestViewPick_DoesNotAllocate(t *testing.T) {
 			v.ready[i] = closed
 		}
 	}
-	conn, err := v.pick(Route{Mode: ModePreferRO}, nil)
+	conn, _, err := v.pick(Route{Mode: ModePreferRO}, nil)
 	require.NoError(t, err)
 	assert.Same(t, v.ready[0], conn, "the master is the only live connection")
 	assert.Zero(t, testing.AllocsPerRun(100, func() {
-		_, _ = v.pick(Route{Mode: ModePreferRO}, nil)
+		_, _, _ = v.pick(Route{Mode: ModePreferRO}, nil)
 	}), "the walk over the plan")
 }

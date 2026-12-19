@@ -53,6 +53,9 @@ var (
 type GeoPool[M any] struct {
 	sw    *Switch[*Pool[M]]
 	pools map[string]*Pool[M]
+	// report is set if the source wants the errors of calls: the futures
+	// of requests are wrapped to pass the errors to it.
+	report bool
 }
 
 // NewGeoPool creates a GeoPool over the named pools. The source reports the
@@ -63,7 +66,7 @@ func NewGeoPool[M any](pools map[string]*Pool[M], src ActiveSource,
 	if err != nil {
 		return nil, err
 	}
-	return &GeoPool[M]{sw: sw, pools: maps.Clone(pools)}, nil
+	return &GeoPool[M]{sw: sw, pools: maps.Clone(pools), report: sw.reports()}, nil
 }
 
 // Switch returns the switch of the pool, for example to subscribe to
@@ -95,17 +98,60 @@ func (g *GeoPool[M]) Do(req tarantool.Request, mode Mode) tarantool.Future {
 // A request bound to a connection, such as an execution of a prepared
 // statement, goes to the pool of its connection, which may be not the
 // active one.
+//
+// If the source of the switch implements ErrorReporter or SwitchSignaler,
+// the error of the request is reported to it with the name of the pool
+// when the error is read from the future, so an error of a passive cluster
+// may switch the active pool.
 func (g *GeoPool[M]) DoRoute(req tarantool.Request, r Route) tarantool.Future {
 	if cr, ok := req.(tarantool.ConnectedRequest); ok {
 		return g.doConnected(req, cr, r)
 	}
 
-	p, release, err := g.acquire(req.Ctx())
+	name, p, release, err := g.acquire(req.Ctx())
 	if err != nil {
 		return tarantool.NewFutureWithErr(req, err)
 	}
 	defer release()
-	return p.DoRoute(req, r)
+	fut := p.DoRoute(req, r)
+	if !g.report {
+		return fut
+	}
+	return &geoFuture[M]{Future: fut, geo: g, target: name}
+}
+
+// geoFuture reports the error of a request to the source of the switch once,
+// when the error is read.
+type geoFuture[M any] struct {
+	tarantool.Future
+
+	geo    *GeoPool[M]
+	target string
+	once   sync.Once
+}
+
+func (f *geoFuture[M]) Get() ([]any, error) {
+	data, err := f.Future.Get()
+	f.reportErr(err)
+	return data, err
+}
+
+func (f *geoFuture[M]) GetTyped(result any) error {
+	err := f.Future.GetTyped(result)
+	f.reportErr(err)
+	return err
+}
+
+func (f *geoFuture[M]) GetResponse() (tarantool.Response, error) {
+	resp, err := f.Future.GetResponse()
+	f.reportErr(err)
+	return resp, err
+}
+
+func (f *geoFuture[M]) reportErr(err error) {
+	if err != nil {
+		f.once.Do(func() { f.geo.sw.report(f.target, err) })
+	}
 }
 
 // doConnected sends a request bound to a connection to the pool that owns
@@ -146,7 +192,7 @@ func (d geoDoer[M]) Do(req tarantool.Request) tarantool.Future {
 // After a switch the requests of the stream fail once the previous pool is
 // parked; create a new stream then.
 func (g *GeoPool[M]) NewStream(r Route) (*tarantool.Stream, error) {
-	p, release, err := g.acquire(context.Background())
+	_, p, release, err := g.acquire(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +203,7 @@ func (g *GeoPool[M]) NewStream(r Route) (*tarantool.Stream, error) {
 // NewPrepared prepares the statement on an instance of the active pool. As a
 // stream, the statement stays on that instance.
 func (g *GeoPool[M]) NewPrepared(expr string, r Route) (*tarantool.Prepared, error) {
-	p, release, err := g.acquire(context.Background())
+	_, p, release, err := g.acquire(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -171,14 +217,13 @@ func (g *GeoPool[M]) IsReady(mode Mode) bool {
 	return ok && g.pools[name].IsReady(mode)
 }
 
-// acquire returns the active pool. ctx limits waiting for an active pool
-// with SwitchOpts.WaitForActive; a nil ctx does not limit it.
-func (g *GeoPool[M]) acquire(ctx context.Context) (*Pool[M], func(), error) {
+// acquire returns the active pool and its name. ctx limits waiting for an
+// active pool with SwitchOpts.WaitForActive; a nil ctx does not limit it.
+func (g *GeoPool[M]) acquire(ctx context.Context) (string, *Pool[M], func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, p, release, err := g.sw.Acquire(ctx)
-	return p, release, err
+	return g.sw.Acquire(ctx)
 }
 
 // NewWatcher creates a watcher for the key on the instances of the active

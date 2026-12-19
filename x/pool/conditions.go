@@ -26,10 +26,10 @@ func AllReady[M any](states iter.Seq[InstanceState[M]]) bool {
 	return n > 0
 }
 
-// HasMaster reports whether there is a ready master.
+// HasMaster reports whether there is a ready master that is not fenced.
 func HasMaster[M any](states iter.Seq[InstanceState[M]]) bool {
 	for st := range states {
-		if st.Health == HealthReady && st.Role == RoleMaster {
+		if st.Health == HealthReady && !st.Fenced && st.Role == RoleMaster {
 			return true
 		}
 	}
@@ -66,11 +66,11 @@ func matchesMode(mode Mode, role Role) bool {
 }
 
 // readyFor returns a condition that is true when a ready instance can serve
-// the mode.
-func readyFor[M any](mode Mode) func(iter.Seq[InstanceState[M]]) bool {
+// the mode. A fenced instance counts only if withFenced is true.
+func readyFor[M any](mode Mode, withFenced bool) func(iter.Seq[InstanceState[M]]) bool {
 	return func(states iter.Seq[InstanceState[M]]) bool {
 		for st := range states {
-			if st.Health == HealthReady && matchesMode(mode, st.Role) {
+			if st.Health == HealthReady && (withFenced || !st.Fenced) && matchesMode(mode, st.Role) {
 				return true
 			}
 		}

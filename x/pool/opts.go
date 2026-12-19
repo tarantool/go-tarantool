@@ -16,6 +16,8 @@ const (
 	defaultConnectTimeout = 5 * time.Second
 	defaultBackoffMin     = 100 * time.Millisecond
 	defaultBackoffMax     = time.Second
+	defaultFenceMin       = time.Second
+	defaultFenceMax       = 30 * time.Second
 )
 
 // MultiMasterPolicy defines the behavior when the pool sees more than one
@@ -67,6 +69,10 @@ type Opts[M any] struct {
 	// OnConnect is called for every new connection before it receives
 	// requests. An error rejects the connection; the pool retries later.
 	OnConnect func(ctx context.Context, name string, conn *tarantool.Connection) error
+	// Fence excludes from routing the instances that are connected but
+	// reject requests, for example an instance of a passive cluster or one
+	// that has lost its coordinator. Off by default.
+	Fence FenceOpts
 	// Logger receives pool logs. Logs are discarded by default. It is also
 	// passed to connections of instances without tarantool.Opts.Logger.
 	Logger *slog.Logger
@@ -91,12 +97,43 @@ func (o Opts[M]) withDefaults() Opts[M] {
 	if o.Reconnect == nil {
 		o.Reconnect = ExponentialBackoff{Min: defaultBackoffMin, Max: defaultBackoffMax}
 	}
+	if o.Fence.IsFenced != nil && o.Fence.Backoff == nil {
+		o.Fence.Backoff = ExponentialBackoff{Min: defaultFenceMin, Max: defaultFenceMax}
+	}
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.DiscardHandler)
 	} else {
 		o.Logger = o.Logger.WithGroup("tarantool.xpool")
 	}
 	return o
+}
+
+// FenceOpts configures fencing: the pool watches the errors of requests and
+// excludes an instance from routing while it rejects them, so requests go
+// to other instances without a reconnection.
+//
+// An instance is fenced by the first request that fails with an error of
+// IsFenced, for the time of Backoff. Then it is probed by Probe, if set, or
+// returns to routing, and the next request checks it again: each fencing in
+// a row lasts longer, so an instance that keeps rejecting requests gets
+// almost none of them. A request that succeeds resets the series.
+//
+// A fence lasts while the connection does: an instance that goes down or is
+// parked is not fenced anymore when it connects again.
+type FenceOpts struct {
+	// IsFenced reports whether an error of a request means that the
+	// instance does not serve requests now, for example the error of a
+	// passive cluster. Fencing is off if it is nil.
+	IsFenced func(err error) bool
+	// Backoff computes how long an instance stays fenced after the fencing
+	// with the 1-based number in a row. ExponentialBackoff from 1s to 30s
+	// by default.
+	Backoff Backoff
+	// Probe checks a fenced instance when its fence expires, so requests do
+	// not have to. An error of IsFenced extends the fence; any other result
+	// returns the instance to routing. Probe is limited by CheckTimeout. If
+	// it is nil, the instance returns to routing without a check.
+	Probe func(ctx context.Context, conn *tarantool.Connection) error
 }
 
 // Backoff computes pauses between connection attempts.

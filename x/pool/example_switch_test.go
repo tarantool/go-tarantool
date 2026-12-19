@@ -4,12 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/tarantool/go-iproto"
+
 	"github.com/tarantool/go-tarantool/v3"
 	"github.com/tarantool/go-tarantool/v3/x/pool"
+	"github.com/tarantool/go-tarantool/v3/x/pool/pooltest"
 )
 
 // A Switch sends requests to the active one of geo-replicated clusters and
@@ -71,6 +76,76 @@ func ExampleGeoPool() {
 
 	// The operator switches the traffic; the next requests go to dc2.
 	src.Set("dc2")
+}
+
+// A FailoverSource makes another cluster active when the active one becomes
+// passive, and an operator can switch the clusters at any time, for example
+// from an HTTP handler. The pools fence the instances that reject requests,
+// and the source switches when most instances of the active cluster are
+// fenced.
+func ExampleFailoverSource() {
+	dc1, dc2 := pooltest.NewInstance("dc1-a"), pooltest.NewInstance("dc2-a")
+	dc1.SetResult("dc1")
+	dc2.SetResult("dc2")
+
+	// The error of a passive cluster fences the instance that returned it.
+	opts := pool.Opts[Meta]{Fence: pool.FenceOpts{
+		IsFenced: func(err error) bool {
+			var se tarantool.ServerError
+			return errors.As(err, &se) && strings.Contains(se.Msg, "cluster is passive")
+		},
+	}}
+	newPool := func(i *pooltest.Instance) *pool.Pool[Meta] {
+		p, _ := pool.New(opts, pool.Instance[Meta]{Name: i.Name(), Dialer: i.Dialer()})
+		return p
+	}
+	pools := map[string]*pool.Pool[Meta]{"dc1": newPool(dc1), "dc2": newPool(dc2)}
+	for _, p := range pools {
+		defer func() { _ = p.Close() }()
+	}
+
+	// dc2 follows dc1 in the order of failover.
+	src, _ := pool.NewFailoverSource(pools, []string{"dc1", "dc2"}, "dc1",
+		pool.FailoverOpts{RetryAfter: 10 * time.Second})
+	geo, _ := pool.NewGeoPool(pools, src, pool.SwitchOpts[*pool.Pool[Meta]]{})
+	defer func() { _ = geo.Close() }()
+
+	// The operator switches the clusters by hand: POST /switch?to=dc1.
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /switch", func(_ http.ResponseWriter, r *http.Request) {
+		src.Set(r.URL.Query().Get("to"))
+	})
+
+	call := func() string {
+		var res []string
+		if err := geo.Do(tarantool.NewCallRequest("whoami"), pool.ModeRW).
+			GetTyped(&res); err != nil {
+			return "error: " + err.Error()
+		}
+		return res[0]
+	}
+	waitActive(geo.Switch(), "dc1")
+	fmt.Println(call())
+
+	// dc1 becomes passive: the call that fences its only instance fails,
+	// and the next ones go to dc2.
+	dc1.SetError(iproto.ER_PROC_LUA, "DML is blocked, cluster is passive")
+	fmt.Println(call())
+	waitActive(geo.Switch(), "dc2")
+	fmt.Println(call())
+
+	// dc1 is active again, and the operator moves the traffic back.
+	dc1.SetResult("dc1")
+	mux.ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodPost, "/switch?to=dc1", nil))
+	waitActive(geo.Switch(), "dc1")
+	fmt.Println(call())
+
+	// Output:
+	// dc1
+	// error: DML is blocked, cluster is passive (0x20)
+	// dc2
+	// dc1
 }
 
 // waitActive waits until the switch reports the named target as active.
