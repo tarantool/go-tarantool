@@ -34,6 +34,10 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   `Close`.
 - Add `Connection.InFlight()` method that returns the number of requests
   that are sent through the connection and are not completed yet.
+- Add `x/pool`, an experimental connection pool for go-tarantool v4. It
+  supports typed instance metadata, pluggable balancers, role tracking and
+  switching between pools. `x/pool/pooltest` provides fake instances for
+  tests without Tarantool. Both APIs may change in any release.
 
 ### Changed
 
