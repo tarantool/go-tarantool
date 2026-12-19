@@ -34,6 +34,15 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   `Close`.
 - Add `Connection.InFlight()` method that returns the number of requests
   that are sent through the connection and are not completed yet.
+- Add `x/pool`, an experimental connection pool for go-tarantool v4. It
+  supports typed instance metadata, pluggable balancers, role tracking and
+  switching between pools. `GeoPool` routes requests to the active pool.
+  A custom `Monitor` can report roles and exclude instances from routing
+  without closing their connections. `Opts.Fence` can also exclude them
+  based on request errors. `FailoverSource` can switch clusters based on
+  the number of fenced instances.
+  `x/pool/pooltest` provides fake instances for tests without Tarantool.
+  Both APIs may change in any release.
 
 ### Changed
 
