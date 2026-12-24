@@ -2,6 +2,7 @@ package tarantool
 
 import (
 	"context"
+	"slices"
 
 	"github.com/tarantool/go-iproto"
 	"github.com/vmihailenco/msgpack/v5"
@@ -61,6 +62,26 @@ var clientProtocolInfo ProtocolInfo = ProtocolInfo{
 		iproto.IPROTO_FEATURE_IS_SYNC,
 		iproto.IPROTO_FEATURE_INSERT_ARROW,
 	},
+}
+
+// optInFeatures are protocol features that the connector supports, but
+// declares to a server only if a user requires them.
+var optInFeatures = []iproto.Feature{
+	// The server adds formats of tuples to each response on a data
+	// manipulation request, so it is not free.
+	iproto.IPROTO_FEATURE_DML_TUPLE_EXTENSION,
+}
+
+// declaredProtocolInfo returns protocol info to declare to a server by the
+// protocol info required by a user.
+func declaredProtocolInfo(required ProtocolInfo) ProtocolInfo {
+	info := clientProtocolInfo.Clone()
+	for _, feature := range optInFeatures {
+		if slices.Contains(required.Features, feature) {
+			info.Features = append(info.Features, feature)
+		}
+	}
+	return info
 }
 
 // IdRequest informs the server about supported protocol

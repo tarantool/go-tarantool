@@ -22,9 +22,20 @@ type TupleFormat []Field
 // FormattedTuple is a tuple with a format.
 //
 // Use it as a target type to get a format along with data, for example,
-// decode a response of a select request into []FormattedTuple. The Format is nil if
-// a server did not send it. All tuples of a response with the same format
-// share the Format value, so it must not be modified.
+// decode a response of a select request into []FormattedTuple. The Format is
+// nil if a server did not send it.
+//
+// A server sends formats only if a corresponding protocol feature is listed in
+// the RequiredProtocolInfo field of a dialer. It requires Tarantool 3.0 or
+// newer. The features are:
+//   - iproto.IPROTO_FEATURE_DML_TUPLE_EXTENSION for select, insert, replace,
+//     update and delete requests.
+//
+// A custom Response that parses a body on its own, without DecodeBaseResponse,
+// must be ready for tuple extension values if such a feature is required.
+//
+// All tuples of a response with the same format share the Format value, so it
+// must not be modified.
 type FormattedTuple struct {
 	// Fields contains values of the tuple fields.
 	Fields []any

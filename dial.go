@@ -186,6 +186,8 @@ type NetDialer struct {
 	// RequiredProtocol contains minimal protocol version and
 	// list of protocol features that should be supported by
 	// Tarantool server. By default, there are no restrictions.
+	// Some features change responses of a server and are used by the connector
+	// only if they are listed here, see FormattedTuple.
 	RequiredProtocolInfo ProtocolInfo
 }
 
@@ -254,6 +256,8 @@ type FileDialer struct {
 	// for I/O while the connection is in use.
 	File *os.File
 	// RequiredProtocolInfo specifies the minimum version and required features.
+	// Some features change responses of a server and are used by the connector
+	// only if they are listed here, see FormattedTuple.
 	RequiredProtocolInfo ProtocolInfo
 }
 
@@ -299,6 +303,8 @@ type FdDialer struct {
 	// RequiredProtocol contains minimal protocol version and
 	// list of protocol features that should be supported by
 	// Tarantool server. By default, there are no restrictions.
+	// Some features change responses of a server and are used by the connector
+	// only if they are listed here, see FormattedTuple.
 	RequiredProtocolInfo ProtocolInfo
 }
 
@@ -371,6 +377,8 @@ type ProtocolDialer struct {
 	// RequiredProtocol contains minimal protocol version and
 	// list of protocol features that should be supported by
 	// Tarantool server. By default, there are no restrictions.
+	// Some features change responses of a server and are used by the connector
+	// only if they are listed here, see FormattedTuple.
 	RequiredProtocolInfo ProtocolInfo
 }
 
@@ -386,7 +394,7 @@ func (d ProtocolDialer) Dial(ctx context.Context, opts DialOpts) (Conn, error) {
 		protocolInfo: d.RequiredProtocolInfo,
 	}
 
-	protocolConn.protocolInfo, err = identify(ctx, &protocolConn)
+	protocolConn.protocolInfo, err = identify(ctx, &protocolConn, d.RequiredProtocolInfo)
 	if err != nil {
 		_ = protocolConn.Close()
 		return nil, fmt.Errorf("failed to identify: %w", err)
@@ -510,10 +518,10 @@ func readGreeting(ctx context.Context, conn Conn) (string, string, error) {
 
 // identify sends info about client protocol, receives info
 // about server protocol in response and stores it in the connection.
-func identify(ctx context.Context, conn Conn) (ProtocolInfo, error) {
+func identify(ctx context.Context, conn Conn, required ProtocolInfo) (ProtocolInfo, error) {
 	var info ProtocolInfo
 
-	req := NewIdRequest(clientProtocolInfo)
+	req := NewIdRequest(declaredProtocolInfo(required))
 	if err := writeRequest(ctx, conn, req); err != nil {
 		return info, err
 	}

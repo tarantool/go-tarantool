@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tarantool/go-iproto"
 	"github.com/vmihailenco/msgpack/v5"
 )
 
@@ -398,4 +399,26 @@ func BenchmarkSelectResponse_DecodeTyped(b *testing.B) {
 			}
 		})
 	}
+}
+
+func TestDeclaredProtocolInfo(t *testing.T) {
+	dml := iproto.IPROTO_FEATURE_DML_TUPLE_EXTENSION
+	base := clientProtocolInfo.Clone()
+
+	require.NotContains(t, base.Features, dml)
+	require.Equal(t, base, declaredProtocolInfo(ProtocolInfo{}))
+	// Features that are declared by default or are not supported by the
+	// connector do not change the result.
+	require.Equal(t, base, declaredProtocolInfo(ProtocolInfo{
+		Version: 100,
+		Features: []iproto.Feature{
+			iproto.IPROTO_FEATURE_WATCHERS,
+			iproto.IPROTO_FEATURE_FETCH_SNAPSHOT_CURSOR,
+		},
+	}))
+
+	info := declaredProtocolInfo(ProtocolInfo{Features: []iproto.Feature{dml, dml}})
+	require.Equal(t, append(base.Clone().Features, dml), info.Features)
+	require.Equal(t, base.Version, info.Version)
+	require.NotContains(t, clientProtocolInfo.Features, dml)
 }

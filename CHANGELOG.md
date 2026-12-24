@@ -37,6 +37,10 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
 - Add `FormattedTuple` and `TupleFormat` types to get a format of a tuple
   along with data. Responses with tuple extension values and a dictionary of
   tuple formats are decoded in the same way as responses with plain tuples.
+- Support formats of tuples in responses on select, insert, replace, update
+  and delete requests. The server sends the formats if
+  `iproto.IPROTO_FEATURE_DML_TUPLE_EXTENSION` is listed in the
+  `RequiredProtocolInfo` field of a dialer. It requires Tarantool >= 3.0.
 
 ### Changed
 
