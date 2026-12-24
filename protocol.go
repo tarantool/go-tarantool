@@ -70,6 +70,10 @@ var optInFeatures = []iproto.Feature{
 	// The server adds formats of tuples to each response on a data
 	// manipulation request, so it is not free.
 	iproto.IPROTO_FEATURE_DML_TUPLE_EXTENSION,
+	// The server adds formats of tuples to each response on a call or eval
+	// request, so it is not free.
+	iproto.IPROTO_FEATURE_CALL_RET_TUPLE_EXTENSION,
+	iproto.IPROTO_FEATURE_CALL_ARG_TUPLE_EXTENSION,
 }
 
 // declaredProtocolInfo returns protocol info to declare to a server by the

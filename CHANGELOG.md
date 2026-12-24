@@ -41,6 +41,11 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   and delete requests. The server sends the formats if
   `iproto.IPROTO_FEATURE_DML_TUPLE_EXTENSION` is listed in the
   `RequiredProtocolInfo` field of a dialer. It requires Tarantool >= 3.0.
+- Support tuples with formats in `call` and `eval` requests, including nested
+  values. `FormattedTuple` arguments with a format are sent as tuples with the
+  format if the server supports it. The server sends formats of tuples in
+  results if `iproto.IPROTO_FEATURE_CALL_RET_TUPLE_EXTENSION` is listed in the
+  `RequiredProtocolInfo` field of a dialer. It requires Tarantool >= 3.0.
 
 ### Changed
 

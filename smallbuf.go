@@ -93,6 +93,8 @@ type smallWBuf struct {
 	b   []byte
 	sum uint
 	n   uint
+	// tupleArgs is a state of encoding of tuples with formats.
+	tupleArgs tupleArgs
 }
 
 func (s *smallWBuf) Write(b []byte) (int, error) {
