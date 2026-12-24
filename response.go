@@ -219,7 +219,8 @@ func decodeHeader(d *msgpack.Decoder, buf *smallBuf) (Header, iproto.Type, error
 			if code, err = d.DecodeInt(); err != nil {
 				return Header{}, 0, err
 			}
-			if code&int(iproto.IPROTO_TYPE_ERROR) != 0 {
+			buf.isError = code&int(iproto.IPROTO_TYPE_ERROR) != 0
+			if buf.isError {
 				decodedHeader.Error = iproto.Error(code &^ int(iproto.IPROTO_TYPE_ERROR))
 			} else {
 				decodedHeader.Error = ErrorNo
@@ -685,6 +686,12 @@ func (resp *ExecuteResponse) DecodeTyped(res any) error {
 	return err
 }
 
+// HasError reports a server error without decoding the body, including
+// ER_UNKNOWN, whose numeric code is the same as ErrorNo.
+func (resp *baseResponse) HasError() bool {
+	return resp.buf.isError || resp.header.Error != ErrorNo
+}
+
 func (resp *baseResponse) Header() Header {
 	return resp.header
 }
@@ -746,7 +753,7 @@ func (resp *ExecuteResponse) SQLInfo() (SQLInfo, error) {
 
 // String implements Stringer interface.
 func (resp *baseResponse) String() (str string) {
-	if resp.header.Error == ErrorNo {
+	if !resp.HasError() {
 		return fmt.Sprintf("<%d OK %v>", resp.header.RequestId, resp.data)
 	}
 	return fmt.Sprintf("<%d ERR %s %v>", resp.header.RequestId, resp.header.Error, resp.err)

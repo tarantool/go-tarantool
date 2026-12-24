@@ -88,6 +88,39 @@ func TestConnection_rateLimit_tokenReleasedOnCancelledContext(t *testing.T) {
 		"a request with a done context must not be counted as active")
 }
 
+func TestConnection_rateLimit_cancelWhileWaiting(t *testing.T) {
+	conn, err := Connect(t.Context(), &stubDialer{}, Opts{
+		Timeout: time.Hour, SkipSchema: true, RateLimit: 1, RLimitAction: RLimitWait,
+	})
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	first := conn.Do(NewPingRequest()) // The stub never replies.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.Do(NewPingRequest().Context(ctx)).Get()
+		done <- err
+	}()
+	require.Eventually(t, func() bool { return allLinkedFutures(conn) == 2 },
+		time.Second, time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("the canceled request is still waiting for a slot")
+	}
+	require.Len(t, conn.rlimit, 1)
+	require.Equal(t, int64(1), conn.InFlight())
+	require.NoError(t, conn.Close())
+	_, err = first.Get()
+	require.ErrorIs(t, err, ErrConnectionClosed)
+	require.Empty(t, conn.rlimit)
+	require.Zero(t, conn.InFlight())
+}
+
 // TestConnection_rateLimit_waitingRequestsCompletedByReconnect verifies that
 // a reconnect completes the requests that wait for a rate limit token, and
 // that every token is given back.

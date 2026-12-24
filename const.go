@@ -9,7 +9,7 @@ const (
 )
 
 const (
-	// ErrorNo indicates that no error has occurred. It could be used to
-	// check that a response has an error without the response body decoding.
+	// ErrorNo is the error code of a successful response. ER_UNKNOWN has
+	// the same code; standard responses distinguish it with HasError().
 	ErrorNo = iproto.ER_UNKNOWN
 )
