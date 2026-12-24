@@ -1037,6 +1037,54 @@ func (req UpsertRequest) ThreadID(id uint32) UpsertRequest {
 	return req
 }
 
+// encodeCallBody encodes a body of a call or eval request. The code is
+// a function name or an expression, the key is an IPROTO key for it.
+func encodeCallBody(enc *msgpack.Encoder, key iproto.Key, code string, args any) error {
+	buf, start := tupleArgsBuf(enc, args), 0
+	if buf != nil {
+		start = buf.Len()
+	}
+
+	if err := enc.EncodeMapLen(2); err != nil {
+		return err
+	}
+
+	if err := enc.EncodeUint(uint64(key)); err != nil {
+		return err
+	}
+
+	if err := enc.EncodeString(code); err != nil {
+		return err
+	}
+
+	if err := enc.EncodeUint(uint64(iproto.IPROTO_TUPLE)); err != nil {
+		return err
+	}
+
+	if args == nil {
+		return enc.EncodeArrayLen(0)
+	}
+	if buf == nil {
+		return enc.Encode(args)
+	}
+
+	buf.tupleArgs.enabled = true
+	err := enc.Encode(args)
+	formats := buf.tupleArgs.formats
+	buf.tupleArgs = tupleArgs{supported: true}
+
+	if err != nil || len(formats) == 0 {
+		return err
+	}
+
+	// The body gets one more key, so fix the length of the map.
+	buf.b[start]++
+	if err := enc.EncodeUint(uint64(iproto.IPROTO_TUPLE_FORMATS)); err != nil {
+		return err
+	}
+	return encodeTupleFormats(enc, formats)
+}
+
 // CallRequest helps you to create a call request object for execution
 // by a Connection.
 type CallRequest struct {
@@ -1064,27 +1112,7 @@ func (req CallRequest) Args(args any) CallRequest {
 
 // Body fills an encoder with the call request body.
 func (req CallRequest) Body(_ SchemaResolver, enc *msgpack.Encoder) error {
-	if err := enc.EncodeMapLen(2); err != nil {
-		return err
-	}
-
-	if err := enc.EncodeUint(uint64(iproto.IPROTO_FUNCTION_NAME)); err != nil {
-		return err
-	}
-
-	if err := enc.EncodeString(req.function); err != nil {
-		return err
-	}
-
-	if err := enc.EncodeUint(uint64(iproto.IPROTO_TUPLE)); err != nil {
-		return err
-	}
-
-	if req.args == nil {
-		return enc.EncodeArrayLen(0)
-	} else {
-		return enc.Encode(req.args)
-	}
+	return encodeCallBody(enc, iproto.IPROTO_FUNCTION_NAME, req.function, req.args)
 }
 
 // Context sets a passed context to the request.
@@ -1132,27 +1160,7 @@ func (req EvalRequest) Args(args any) EvalRequest {
 
 // Body fills an msgpack.Encoder with the eval request body.
 func (req EvalRequest) Body(_ SchemaResolver, enc *msgpack.Encoder) error {
-	if err := enc.EncodeMapLen(2); err != nil {
-		return err
-	}
-
-	if err := enc.EncodeUint(uint64(iproto.IPROTO_EXPR)); err != nil {
-		return err
-	}
-
-	if err := enc.EncodeString(req.expr); err != nil {
-		return err
-	}
-
-	if err := enc.EncodeUint(uint64(iproto.IPROTO_TUPLE)); err != nil {
-		return err
-	}
-
-	if req.args == nil {
-		return enc.EncodeArrayLen(0)
-	} else {
-		return enc.Encode(req.args)
-	}
+	return encodeCallBody(enc, iproto.IPROTO_EXPR, req.expr, req.args)
 }
 
 // Context sets a passed context to the request.

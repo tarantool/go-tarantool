@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/tarantool/go-iproto"
@@ -22,20 +23,35 @@ type TupleFormat []Field
 // FormattedTuple is a tuple with a format.
 //
 // Use it as a target type to get a format along with data, for example,
-// decode a response of a select request into []FormattedTuple. The Format is
-// nil if a server did not send it.
+// decode a response of a select request into []FormattedTuple or a response
+// of a call request into a structure with a FormattedTuple field. It could
+// be used at any level of nesting. The Format is nil if a server did not
+// send it.
 //
 // A server sends formats only if a corresponding protocol feature is listed in
 // the RequiredProtocolInfo field of a dialer. It requires Tarantool 3.0 or
 // newer. The features are:
 //   - iproto.IPROTO_FEATURE_DML_TUPLE_EXTENSION for select, insert, replace,
 //     update and delete requests.
+//   - iproto.IPROTO_FEATURE_CALL_RET_TUPLE_EXTENSION for call and eval
+//     requests.
 //
 // A custom Response that parses a body on its own, without DecodeBaseResponse,
 // must be ready for tuple extension values if such a feature is required.
 //
 // All tuples of a response with the same format share the Format value, so it
 // must not be modified.
+//
+// In arguments of call and eval requests, at any level of nesting, a tuple with
+// a non-nil Format is sent along with the format, so a function receives
+// a box.tuple object with access to fields by names. A function receives an
+// ordinary table if the Format is nil or if a server does not support
+// iproto.IPROTO_FEATURE_CALL_ARG_TUPLE_EXTENSION. The feature does not have
+// to be required in a dialer.
+//
+// A box.tuple object is not a table, so functions that check for a table reject
+// it, functions of the crud module among them. Set the Format to nil to pass
+// a tuple to such a function.
 type FormattedTuple struct {
 	// Fields contains values of the tuple fields.
 	Fields []any
@@ -92,10 +108,45 @@ func (t *FormattedTuple) DecodeMsgpack(d *msgpack.Decoder) error {
 	return nil
 }
 
-// EncodeMsgpack encodes the tuple as a MessagePack array without the format.
+// EncodeMsgpack encodes the tuple as a MessagePack array without the format,
+// except for arguments of call and eval requests: there the tuple is encoded
+// with the format if the format is not nil and a server supports it.
 // Values of fixed-size signed integer types are encoded in the same way as int
 // values, so a decoded tuple with unsigned fields could be sent back.
 func (t FormattedTuple) EncodeMsgpack(enc *msgpack.Encoder) error {
+	if t.Format != nil {
+		if buf, ok := enc.Writer().(*smallWBuf); ok && buf.tupleArgs.enabled {
+			return t.encodeWithFormat(enc, buf)
+		}
+	}
+	return t.encodeFields(enc)
+}
+
+// encodeWithFormat encodes the tuple as a tuple extension value.
+func (t FormattedTuple) encodeWithFormat(enc *msgpack.Encoder, buf *smallWBuf) error {
+	const headerSize = 6
+
+	start := buf.Len()
+	// The length is unknown until the tuple is encoded.
+	buf.b = append(buf.b, msgpcode.Ext32, 0, 0, 0, 0, tupleExtID)
+	if err := enc.EncodeUint(buf.tupleArgs.formatID(t.Format)); err != nil {
+		return err
+	}
+
+	// A field of a tuple can not be a tuple with a format.
+	buf.tupleArgs.enabled = false
+	err := t.encodeFields(enc)
+	buf.tupleArgs.enabled = true
+	if err != nil {
+		return err
+	}
+
+	size := buf.Len() - start - headerSize
+	binary.BigEndian.PutUint32(buf.b[start+1:], uint32(size))
+	return nil
+}
+
+func (t FormattedTuple) encodeFields(enc *msgpack.Encoder) error {
 	if err := enc.EncodeArrayLen(len(t.Fields)); err != nil {
 		return err
 	}
@@ -123,6 +174,104 @@ func encodeTupleField(enc *msgpack.Encoder, field any) error {
 	default:
 		return enc.Encode(field)
 	}
+}
+
+// tupleArgs is a state of encoding of request arguments that contain tuples
+// with formats.
+type tupleArgs struct {
+	// supported is true if a server accepts tuples with formats in arguments.
+	supported bool
+	// enabled is true while arguments of a request are being encoded.
+	enabled bool
+	// formats are formats of already encoded tuples of the request, an index
+	// of a format is its id.
+	formats []TupleFormat
+}
+
+// formatID returns an id of the format for the current request.
+func (a *tupleArgs) formatID(format TupleFormat) uint64 {
+	for i := range a.formats {
+		if slices.Equal(a.formats[i], format) {
+			return uint64(i)
+		}
+	}
+	a.formats = append(a.formats, format)
+	return uint64(len(a.formats) - 1)
+}
+
+// tupleArgsBuf returns a buffer to encode the arguments with formats of tuples
+// or nil if the arguments must be encoded without them.
+func tupleArgsBuf(enc *msgpack.Encoder, args any) *smallWBuf {
+	switch args.(type) {
+	case nil, FormattedTuple, *FormattedTuple:
+		// The tuple is a list of the arguments here, not an argument.
+		return nil
+	}
+	if buf, ok := enc.Writer().(*smallWBuf); ok && buf.tupleArgs.supported {
+		return buf
+	}
+	return nil
+}
+
+// encodeTupleFormats encodes a dictionary of tuple formats.
+func encodeTupleFormats(enc *msgpack.Encoder, formats []TupleFormat) error {
+	if err := enc.EncodeMapLen(len(formats)); err != nil {
+		return err
+	}
+	for id, format := range formats {
+		if err := enc.EncodeUint(uint64(id)); err != nil {
+			return err
+		}
+		if err := enc.EncodeArrayLen(len(format)); err != nil {
+			return err
+		}
+		for _, field := range format {
+			if err := encodeFormatField(enc, field); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// encodeFormatField encodes a field of a tuple format. The id is not a part
+// of a format.
+func encodeFormatField(enc *msgpack.Encoder, field Field) error {
+	size := 1
+	if field.Type != "" {
+		size++
+	}
+	if field.IsNullable {
+		size++
+	}
+	if err := enc.EncodeMapLen(size); err != nil {
+		return err
+	}
+
+	if err := encodeStrings(enc, "name", field.Name); err != nil {
+		return err
+	}
+	if field.Type != "" {
+		if err := encodeStrings(enc, "type", field.Type); err != nil {
+			return err
+		}
+	}
+	if field.IsNullable {
+		if err := enc.EncodeString("is_nullable"); err != nil {
+			return err
+		}
+		return enc.EncodeBool(true)
+	}
+	return nil
+}
+
+func encodeStrings(enc *msgpack.Encoder, values ...string) error {
+	for _, value := range values {
+		if err := enc.EncodeString(value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // tupleRef links a tuple in a buffer with its format.
@@ -157,10 +306,13 @@ type extTuple struct {
 // arrays, so the response could be decoded in the same way with and without
 // formats. Formats are stored in the buffer for FormattedTuple.DecodeMsgpack().
 //
+// If nested is false, then the values are searched for only if the data starts
+// with a tuple, it is enough for responses that contain nothing but tuples.
+//
 // The buffer is left as is if there is nothing to replace. A malformed body is
 // left as is too: a decoder returns a more meaningful error for it.
-func (s *smallBuf) unwrapTuples() error {
-	tuples, formatsPos := findTuples(s.b, s.p)
+func (s *smallBuf) unwrapTuples(nested bool) error {
+	tuples, formatsPos := findTuples(s.b, s.p, nested)
 	if len(tuples) == 0 || formatsPos < 0 {
 		return nil
 	}
@@ -231,7 +383,7 @@ func decodeTupleFormats(b []byte, pos int) (map[uint64]TupleFormat, error) {
 // findTuples looks for tuple extension values in the data of a response body
 // that starts at the position. It returns the values and a position of the
 // dictionary of formats, or -1 if there is no dictionary.
-func findTuples(b []byte, pos int) ([]extTuple, int) {
+func findTuples(b []byte, pos int, nested bool) ([]extTuple, int) {
 	const notFound = -1
 
 	body, ok := parseToken(b, pos)
@@ -251,7 +403,7 @@ func findTuples(b []byte, pos int) ([]extTuple, int) {
 
 		switch iproto.Key(key) {
 		case iproto.IPROTO_DATA:
-			if !startsWithTuple(b, pos) {
+			if !nested && !startsWithTuple(b, pos) {
 				return nil, notFound
 			}
 			pos, ok = skipValue(b, pos, &tuples)

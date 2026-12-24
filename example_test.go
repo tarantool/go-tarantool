@@ -292,6 +292,47 @@ func ExampleFormattedTuple() {
 	}
 }
 
+// To get formats of tuples from a function, require the protocol feature in
+// a dialer and use FormattedTuple as a target type.
+func ExampleFormattedTuple_call() {
+	// Tarantool supports formats of tuples since version 3.0.0.
+	isLess, err := test_helpers.IsTarantoolVersionLess(3, 0, 0)
+	if err != nil || isLess {
+		return
+	}
+
+	formatDialer := dialer
+	formatDialer.RequiredProtocolInfo = tarantool.ProtocolInfo{
+		Features: []iproto.Feature{iproto.IPROTO_FEATURE_CALL_RET_TUPLE_EXTENSION},
+	}
+	conn := exampleConnect(formatDialer, opts)
+	defer func() { _ = conn.Close() }()
+
+	// The function receives box.tuple objects and returns them.
+	user := tarantool.FormattedTuple{
+		Fields: []any{1, "Alice"},
+		Format: tarantool.TupleFormat{
+			{Name: "id", Type: "unsigned"},
+			{Name: "name", Type: "string"},
+		},
+	}
+	req := tarantool.NewEvalRequest("local user = ... return user.name, {user = user}").
+		Args([]any{user})
+
+	var result struct {
+		_msgpack struct{} `msgpack:",as_array"`
+		Name     string
+		Data     struct {
+			User tarantool.FormattedTuple `msgpack:"user"`
+		}
+	}
+	if err := conn.Do(req).GetTyped(&result); err != nil {
+		fmt.Printf("Failed to execute the request: %s\n", err)
+		return
+	}
+	fmt.Println(result.Name, result.Data.User.Map())
+}
+
 func ExampleInsertRequest() {
 	conn := exampleConnect(dialer, opts)
 	defer func() { _ = conn.Close() }()

@@ -257,14 +257,14 @@ func TestResponse_tupleFormats_truncated(t *testing.T) {
 func TestSmallBuf_unwrapTuples_noDictionary(t *testing.T) {
 	body := hexBody(t, "813091d5070190")
 	buf := smallBuf{b: bytes.Clone(body)}
-	require.NoError(t, buf.unwrapTuples())
+	require.NoError(t, buf.unwrapTuples(true))
 	require.Equal(t, body, buf.b)
 }
 
 func TestSmallBuf_unwrapTuples_offset(t *testing.T) {
 	prefix := []byte{0xce, 0x01, 0x02}
 	buf := smallBuf{b: append(bytes.Clone(prefix), hexBody(t, twoTuplesBody)...), p: 3}
-	require.NoError(t, buf.unwrapTuples())
+	require.NoError(t, buf.unwrapTuples(true))
 	require.Equal(t, prefix, buf.b[:3])
 	require.Equal(t, 3, buf.p)
 	require.Equal(t, hexBody(t, plainBody)[1:], buf.b[4:len(plainBody)/2+3])
@@ -370,7 +370,7 @@ func FuzzSmallBuf_unwrapTuples(f *testing.F) {
 	}
 	f.Fuzz(func(_ *testing.T, body []byte) {
 		buf := smallBuf{b: bytes.Clone(body)}
-		_ = buf.unwrapTuples()
+		_ = buf.unwrapTuples(true)
 	})
 }
 
@@ -401,11 +401,98 @@ func BenchmarkSelectResponse_DecodeTyped(b *testing.B) {
 	}
 }
 
+func TestResponse_tupleFormats_nested(t *testing.T) {
+	// The body is captured from Tarantool 3.8.2: the result is a tuple,
+	// a table {k = {tuple, 5}} and a tuple without field names.
+	const body = "8230dd00000003c705076a9201a16181a16b92c705076a9202a16205c705076c9201a178" +
+		"60826a9282a46e616d65a26964a474797065a8756e7369676e656483a474797065a6737472696e67" +
+		"a46e616d65a46e616d65ab69735f6e756c6c61626c65c36c90"
+
+	resp, err := NewCallRequest("ret").Response(Header{}, bytes.NewReader(hexBody(t, body)))
+	require.NoError(t, err)
+
+	type nested struct {
+		_msgpack struct{} `msgpack:",as_array"` //nolint:unused
+		Tuple    FormattedTuple
+		Number   int
+	}
+	var res struct {
+		_msgpack struct{} `msgpack:",as_array"`
+		First    FormattedTuple
+		Second   map[string]nested
+		Third    FormattedTuple
+	}
+	require.NoError(t, resp.DecodeTyped(&res))
+	require.Equal(t, FormattedTuple{Fields: []any{int8(1), "a"}, Format: twoFieldsFormat},
+		res.First)
+	require.Equal(t, map[string]nested{"k": {
+		Tuple:  FormattedTuple{Fields: []any{int8(2), "b"}, Format: twoFieldsFormat},
+		Number: 5,
+	}}, res.Second)
+	require.Equal(t, FormattedTuple{Fields: []any{int8(1), "x"}, Format: TupleFormat{}},
+		res.Third)
+
+	data, err := resp.Decode()
+	require.NoError(t, err)
+	require.Equal(t, []any{
+		[]any{int8(1), "a"},
+		map[any]any{"k": []any{[]any{int8(2), "b"}, int8(5)}},
+		[]any{int8(1), "x"},
+	}, data)
+}
+
+func TestCallRequest_tupleArgs(t *testing.T) {
+	tuple := FormattedTuple{Fields: []any{1, "z"}, Format: twoFieldsFormat}
+	noNames := FormattedTuple{Fields: []any{4}, Format: TupleFormat{}}
+	args := []any{tuple, 5, map[string]any{"k": noNames}, &tuple}
+
+	cases := []struct {
+		name      string
+		supported bool
+		args      any
+		expected  string
+	}{
+		{"supported", true, args,
+			"83" + "22a166" + "2194" +
+				"c90000000507" + "00" + "9201a17a" + // The first tuple.
+				"05" +
+				"81a16b" + "c90000000307" + "01" + "9104" + // The nested tuple.
+				"c90000000507" + "00" + "9201a17a" + // The same format.
+				"6082" +
+				"00" + "92" + "82a46e616d65a26964a474797065a8756e7369676e6564" +
+				"83a46e616d65a46e616d65a474797065a6737472696e67ab69735f6e756c6c61626c65c3" +
+				"01" + "90"},
+		{"unsupported", false, args,
+			"82" + "22a166" + "2194" + "9201a17a" + "05" + "81a16b9104" + "9201a17a"},
+		{"no formats", true, []any{FormattedTuple{Fields: []any{1}}, 2}, "82" + "22a166" + "2192910102"},
+		{"list of arguments", true, tuple, "82" + "22a166" + "21" + "9201a17a"},
+		{"nil", true, nil, "82" + "22a166" + "2190"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := smallWBuf{b: []byte{0xff}}
+			buf.tupleArgs.supported = tc.supported
+			req := NewCallRequest("f").Args(tc.args)
+			require.NoError(t, req.Body(nil, msgpack.NewEncoder(&buf)))
+			require.Equal(t, "ff"+tc.expected, hex.EncodeToString(buf.b))
+			require.Equal(t, tupleArgs{supported: tc.supported}, buf.tupleArgs)
+		})
+	}
+
+	t.Run("other writer", func(t *testing.T) {
+		var buf bytes.Buffer
+		require.NoError(t, NewCallRequest("f").Args(args).Body(nil, msgpack.NewEncoder(&buf)))
+		require.Equal(t, cases[1].expected, hex.EncodeToString(buf.Bytes()))
+	})
+}
+
 func TestDeclaredProtocolInfo(t *testing.T) {
 	dml := iproto.IPROTO_FEATURE_DML_TUPLE_EXTENSION
+	ret := iproto.IPROTO_FEATURE_CALL_RET_TUPLE_EXTENSION
 	base := clientProtocolInfo.Clone()
 
 	require.NotContains(t, base.Features, dml)
+	require.NotContains(t, base.Features, ret)
 	require.Equal(t, base, declaredProtocolInfo(ProtocolInfo{}))
 	// Features that are declared by default or are not supported by the
 	// connector do not change the result.
@@ -421,4 +508,9 @@ func TestDeclaredProtocolInfo(t *testing.T) {
 	require.Equal(t, append(base.Clone().Features, dml), info.Features)
 	require.Equal(t, base.Version, info.Version)
 	require.NotContains(t, clientProtocolInfo.Features, dml)
+
+	info = declaredProtocolInfo(ProtocolInfo{Features: []iproto.Feature{ret, ret}})
+	require.Equal(t, append(base.Clone().Features, ret), info.Features)
+	require.Equal(t, base.Version, info.Version)
+	require.NotContains(t, clientProtocolInfo.Features, ret)
 }

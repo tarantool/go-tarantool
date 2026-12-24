@@ -54,12 +54,13 @@ func createBaseResponse(header Header, body io.Reader) (baseResponse, error) {
 }
 
 // unwrapTuples prepares the response body with tuple extension values for
-// decoding.
-func (resp *baseResponse) unwrapTuples() error {
+// decoding. The nested argument must be true if the data may contain something
+// except tuples.
+func (resp *baseResponse) unwrapTuples(nested bool) error {
 	if resp.unwrapped {
 		return nil
 	}
-	if err := resp.buf.unwrapTuples(); err != nil {
+	if err := resp.buf.unwrapTuples(nested); err != nil {
 		return err
 	}
 	resp.unwrapped = true
@@ -359,7 +360,7 @@ func (resp *baseResponse) Decode() ([]any, error) {
 	resp.decoded = true
 	var err error
 	if resp.buf.Len() > 2 {
-		if err = resp.unwrapTuples(); err != nil {
+		if err = resp.unwrapTuples(true); err != nil {
 			resp.err = err
 			return nil, resp.err
 		}
@@ -419,7 +420,7 @@ func (resp *SelectResponse) Decode() ([]any, error) {
 	resp.decoded = true
 	var err error
 	if resp.buf.Len() > 2 {
-		if err = resp.unwrapTuples(); err != nil {
+		if err = resp.unwrapTuples(false); err != nil {
 			resp.err = err
 			return nil, resp.err
 		}
@@ -487,7 +488,7 @@ func (resp *ExecuteResponse) Decode() ([]any, error) {
 	resp.decoded = true
 	var err error
 	if resp.buf.Len() > 2 {
-		if err = resp.unwrapTuples(); err != nil {
+		if err = resp.unwrapTuples(false); err != nil {
 			resp.err = err
 			return nil, resp.err
 		}
@@ -600,7 +601,7 @@ func (resp *baseResponse) DecodeTyped(res any) error {
 
 	var err error
 	if resp.buf.Len() > 0 {
-		if err = resp.unwrapTuples(); err != nil {
+		if err = resp.unwrapTuples(true); err != nil {
 			return err
 		}
 
@@ -645,7 +646,7 @@ func (resp *SelectResponse) DecodeTyped(res any) error {
 
 	var err error
 	if resp.buf.Len() > 0 {
-		if err = resp.unwrapTuples(); err != nil {
+		if err = resp.unwrapTuples(false); err != nil {
 			return err
 		}
 
@@ -697,7 +698,7 @@ func (resp *ExecuteResponse) DecodeTyped(res any) error {
 
 	var err error
 	if resp.buf.Len() > 0 {
-		if err = resp.unwrapTuples(); err != nil {
+		if err = resp.unwrapTuples(false); err != nil {
 			return err
 		}
 

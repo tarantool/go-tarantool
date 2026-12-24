@@ -75,6 +75,9 @@ type connectionInfo struct {
 	addr     net.Addr
 	greeting Greeting
 	protocol ProtocolInfo
+	// tupleArgs is true if the server accepts tuples with formats in arguments
+	// of call and eval requests.
+	tupleArgs bool
 }
 
 var epoch = time.Now()
@@ -529,7 +532,13 @@ func (conn *Connection) dial(ctx context.Context) error {
 
 	addr := c.Addr()
 	greeting := c.Greeting()
-	metadata := &connectionInfo{addr: addr, greeting: greeting, protocol: info}
+	metadata := &connectionInfo{
+		addr:     addr,
+		greeting: greeting,
+		protocol: info,
+		tupleArgs: isFeatureInSlice(iproto.IPROTO_FEATURE_CALL_ARG_TUPLE_EXTENSION,
+			info.Features),
+	}
 
 	conn.lockShards()
 	conn.c = c
@@ -1213,6 +1222,8 @@ func (conn *Connection) putFuture(fut *future, req Request, streamId uint64) {
 		shard.buf.b = make([]byte, 0, 128)
 		shard.enc = msgpack.NewEncoder(&shard.buf)
 	}
+	info := conn.info.Load()
+	shard.buf.tupleArgs.supported = info != nil && info.tupleArgs
 	blen := shard.buf.Len()
 	reqid := fut.requestId
 	if err := pack(&shard.buf, shard.enc, reqid, req, streamId, conn.schemaResolver); err != nil {
