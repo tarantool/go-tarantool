@@ -163,3 +163,97 @@ func TestPool_Chaos(t *testing.T) {
 		5*time.Second, 50*time.Millisecond, "goroutines leak: %d, baseline %d",
 		runtime.NumGoroutine(), baseline)
 }
+
+// TestSwitch_Chaos switches the active target at random, with failing
+// activations and parkings, while calls use the switch. A target handed to a
+// call is always active, and the switch settles on the last target the
+// source reports.
+func TestSwitch_Chaos(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a long test")
+	}
+	baseline := runtime.NumGoroutine()
+
+	names := []string{"a", "b", "c"}
+	targets := map[string]*fakeTarget{}
+	for _, name := range names {
+		targets[name] = &fakeTarget{name: name}
+	}
+	src := NewManualSource("a")
+	s, err := NewSwitch(targets, src, SwitchOpts[*fakeTarget]{
+		DrainTimeout: 20 * time.Millisecond,
+	})
+	require.NoError(t, err)
+
+	ctx, stop := context.WithTimeout(context.Background(), chaosDuration)
+	defer stop()
+
+	var wg sync.WaitGroup
+	var calls, inactive atomic.Int64
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		r := rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
+		for ctx.Err() == nil {
+			target := targets[names[r.IntN(len(names))]]
+			target.mu.Lock()
+			switch r.IntN(4) {
+			case 0:
+				target.failNext++
+			case 1:
+				target.failAfterChange++
+			case 2:
+				target.failDeactivate++
+			}
+			target.mu.Unlock()
+
+			if r.IntN(5) == 0 {
+				src.Set("")
+			} else {
+				src.Set(names[r.IntN(len(names))])
+			}
+			time.Sleep(time.Duration(r.IntN(10)) * time.Millisecond)
+		}
+	}()
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				c, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+				_ = s.Do(c, func(_ string, target *fakeTarget) error {
+					calls.Add(1)
+					if !target.isActive() {
+						inactive.Add(1)
+					}
+					time.Sleep(time.Millisecond)
+					if !target.isActive() {
+						inactive.Add(1)
+					}
+					return nil
+				})
+				cancel()
+			}
+		}()
+	}
+	wg.Wait()
+	t.Logf("%d calls", calls.Load())
+	assert.Zero(t, inactive.Load(), "a call got a parked target")
+
+	// The switch settles on the last target.
+	for _, target := range targets {
+		target.mu.Lock()
+		target.failNext, target.failAfterChange, target.failDeactivate = 0, 0, 0
+		target.mu.Unlock()
+	}
+	src.Set("b")
+	waitActiveName(t, s, "b")
+	assert.Eventually(t, func() bool {
+		return targets["b"].isActive() && !targets["a"].isActive() && !targets["c"].isActive()
+	}, 5*time.Second, 10*time.Millisecond, "the switch has not settled")
+
+	require.NoError(t, s.Close())
+	assert.Eventually(t, func() bool { return runtime.NumGoroutine() <= baseline+2 },
+		5*time.Second, 50*time.Millisecond, "goroutines leak: %d, baseline %d",
+		runtime.NumGoroutine(), baseline)
+}

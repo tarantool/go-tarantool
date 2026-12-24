@@ -306,7 +306,8 @@ func ExamplePool_IsReady() {
 }
 
 // Deactivate parks a pool: it stops serving requests, closes its connections
-// gracefully and does not reconnect until Activate.
+// gracefully and does not reconnect until Activate. A Switch does it for the
+// pools of passive clusters.
 func ExamplePool_Deactivate() {
 	p, err := pool.New(pool.Opts[Meta]{},
 		pool.Instance[Meta]{Name: "a", Dialer: refusingDialer{addr: "10.0.1.1:3301"}})

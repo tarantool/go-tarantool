@@ -24,4 +24,8 @@ var (
 	ErrInvalidInstance = errors.New("pool: invalid instance")
 	// ErrInvalidOpts is returned for an invalid pool configuration.
 	ErrInvalidOpts = errors.New("pool: invalid options")
+	// ErrNoActiveCluster is returned by Switch when no target is active.
+	ErrNoActiveCluster = errors.New("pool: no active cluster")
+	// ErrUnknownTarget is returned by Switch for an unknown target name.
+	ErrUnknownTarget = errors.New("pool: unknown switch target")
 )

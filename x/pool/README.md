@@ -33,6 +33,9 @@ roles and health, and routes requests to them through a pluggable balancer.
   * [Connecting](#connecting)
   * [Deactivate and Activate](#deactivate-and-activate)
   * [Close and Shutdown](#close-and-shutdown)
+* [Switching between clusters](#switching-between-clusters)
+  * [GeoPool](#geopool)
+  * [Failover by the errors of passive clusters](#failover-by-the-errors-of-passive-clusters)
 * [Testing with pooltest](#testing-with-pooltest)
 * [Migration from the pool package](#migration-from-the-pool-package)
   * [API mapping](#api-mapping)
@@ -57,7 +60,8 @@ breaking its API:
   them.
 * **Little visibility and control.** There are no instance metadata, no
   change events, no way to wait for a condition such as "every instance has
-  been tried", and no way to park a pool.
+  been tried", no way to park a pool, and no way to switch traffic between
+  clusters.
 
 The key ideas of `x/pool`:
 
@@ -81,6 +85,8 @@ The key ideas of `x/pool`:
   master after a failover.
 * **Parking.** `Deactivate` and `Activate` park and resume a pool, for example
   the pool of a passive cluster.
+* **Switch.** `Switch` routes calls to the active one of several
+  geo-replicated clusters, as reported by an external source.
 * **Multiple masters policy.** `Opts.MultipleMasters` can reject write
   requests while the pool sees more than one master.
 
@@ -646,7 +652,8 @@ p, err := pool.New(pool.Opts[Meta]{Fence: pool.FenceOpts{
   for which `IsFenced` reports true, the instance that served it is fenced:
   it stays ready and connected, but `Do`, `DoRoute`, `Doer`, `Plan`,
   `NewStream` and `NewPrepared` bypass it, as they bypass an instance that is
-  down. Reads go to other replicas, and `ModePreferRO` falls back to the master.
+  down. Reads go to other replicas, `ModePreferRO` falls back to the master,
+  and the cluster stays where it is.
 * A fence lasts for `Backoff.Next(n)`, where `n` is the number of the
   fencing in a row (`ExponentialBackoff` from 1s to 30s by default). Then the
   instance returns to routing, and the next request checks it again: an
@@ -785,6 +792,8 @@ waits until a master is ready or `ctx` expires. A fenced master counts: the
 pool is connected, and whether the cluster serves requests is up to the
 cluster.
 
+A `Switch` does both for the pools of passive clusters.
+
 ### Close and Shutdown
 
 * `Close()` closes all connections immediately and stops the pool, including
@@ -796,6 +805,220 @@ cluster.
 After either call requests fail with `ErrClosed`. `Remove` also closes the
 connection of the removed instance gracefully, see
 [Composition](#composition).
+
+## Switching between clusters
+
+A `Switch[T]` routes calls to one active target out of several, for example
+to one of geo-replicated clusters where only one is active. A target may be a
+pool, a vshard router, a crud client or anything else. The switch never
+decides which target is active by itself: an `ActiveSource` reports it.
+
+```go
+dc1, _ := pool.New(pool.Opts[Meta]{},
+	pool.Instance[Meta]{Name: "dc1-a", Dialer: dialer("10.0.1.1:3301")})
+dc2, _ := pool.New(pool.Opts[Meta]{},
+	pool.Instance[Meta]{Name: "dc2-a", Dialer: dialer("10.0.2.1:3301")})
+
+// A real application uses a source that follows the cluster federation
+// status.
+src := pool.NewManualSource("dc1")
+sw, err := pool.NewSwitch(map[string]*pool.Pool[Meta]{"dc1": dc1, "dc2": dc2},
+	src, pool.SwitchOpts[*pool.Pool[Meta]]{DrainTimeout: 5 * time.Second})
+if err != nil {
+	return err
+}
+defer func() { _ = sw.Close() }()
+
+err = sw.Do(ctx, func(name string, p *pool.Pool[Meta]) error {
+	_, err := p.Do(tarantool.NewPingRequest(), pool.ModeRW).Get()
+	return err
+})
+
+// An operator moves the traffic.
+src.Set("dc2")
+```
+
+**Sources.** `ActiveSource.Watch(ctx, update)` reports the active target and
+then every change until `ctx` is done; `ok` is false when no target is active.
+`Recheck()` asks the source to check the state at once. `ManualSource` is
+controlled by `Set(name)`; an empty name means no active target. A source may
+implement `SwitchSignaler`: if a callback of `Switch.Do` returns an error for
+which `IsSwitchSignal` reports true (for example, "DML is blocked, cluster is
+passive"), `Do` calls `Recheck` without waiting for the next poll. A source
+may implement `ErrorReporter` to receive every error of `Switch.Do` and of
+`GeoPool` requests together with the target that served the call.
+`FailoverSource` follows the fenced instances of the pools, see
+[below](#failover-by-the-errors-of-passive-clusters).
+
+**Targets.** If a target implements `Switchable` (`Pool` does), the switch
+activates it before it becomes active and parks it with `Deactivate` when it
+is not. Otherwise `SwitchOpts.Ready`, if set, checks the target before it
+becomes active; `Ready` is not called for `Switchable` targets. An activation
+is limited by `SwitchOpts.ActivateTimeout` (30 seconds by default). If it
+fails, subscribers get a `SwitchEvent` with `Err`, the switch stays without an
+active target and retries in a second while the source points to the target.
+No target is active until the source reports one, and targets are parked only
+while some other target is active: the pools of passive clusters keep
+connecting until the first activation.
+
+**Leases.** `Acquire(ctx)` returns the active target and a `release` function
+that must be called when the work with the target is done. `Do(ctx, fn)`
+acquires, calls `fn` and releases. A transaction or a stream should be used
+inside one `Do` or one lease, so it does not move between clusters. For
+asynchronous work release the target after the future is done:
+
+```go
+_, p, release, err := sw.Acquire(ctx)
+if err != nil {
+	return err
+}
+fut := p.Do(tarantool.NewPingRequest(), pool.ModeRW)
+go func() {
+	defer release()
+	_, _ = fut.Get()
+}()
+```
+
+**Switching order.** When the source moves from A to B:
+
+1. The switch stops handing out A: new calls wait or fail as when no target
+   is active.
+2. It waits for the releases of A, up to `SwitchOpts.DrainTimeout` (10 seconds
+   by default). Subscribers get `SwitchEvent{From: "A"}`.
+3. It activates B and publishes it. Subscribers get `SwitchEvent{To: "B"}`.
+4. It parks A after the last release of A, however long it takes; the
+   `Deactivate` call itself is limited by `DrainTimeout`. A failed parking is
+   retried after a delay of one second.
+
+So the next target is published at most `DrainTimeout` (plus its activation
+time) after the switch, and a target that is still in use is never parked.
+
+**No active target.** While the source reports no active target (for example,
+a federation is switching), the targets are kept as they are, so the previous
+one may become active again. `Acquire` and `Do` fail with
+`ErrNoActiveCluster`, or wait for an active target until `ctx` expires if
+`SwitchOpts.WaitForActive` is set. `WaitActive(ctx)` waits for an active
+target in any case, and `Active()` returns it without waiting. A source that
+reports an unknown target leaves the switch without an active target, and
+subscribers get an event with `ErrUnknownTarget`.
+
+**Events.** `Subscribe(fn)` registers a callback for `SwitchEvent`s. Callbacks
+are called sequentially from the goroutine that performs switching.
+
+**Closing.** `Close()` stops following the source. After it `Acquire`, `Do`
+and `WaitActive` fail with `ErrClosed`; targets acquired before stay usable
+until released. `Close` does not close or park the targets: close them
+yourself.
+
+### GeoPool
+
+A `GeoPool[M]` is a `Switch` over pools with the request methods of `Pool`:
+the code that sends requests does not see the switching, and every request
+goes to the pool that is active when it is sent.
+
+```go
+geo, err := pool.NewGeoPool(map[string]*pool.Pool[Meta]{"dc1": dc1, "dc2": dc2},
+	src, pool.SwitchOpts[*pool.Pool[Meta]]{})
+if err != nil {
+	return err
+}
+defer func() { _ = geo.Close() }()
+
+geo.Do(req1, pool.ModeRW) // The master of dc1.
+// The source switches dc1 to dc2.
+geo.Do(req2, pool.ModeRW) // The master of dc2.
+```
+
+`Pool` and `GeoPool` implement the `Requester` interface: `Do`, `DoRoute`,
+`Doer`, `NewStream`, `NewPrepared`, `NewWatcher` and `IsReady`. Code that
+depends on a `Requester` works with one cluster and with several alike.
+
+* A request holds the active pool only while it is sent. The previous pool is
+  parked gracefully, so requests sent to it still get their responses.
+* Without an active pool, for example while the pools are being switched,
+  requests fail with `ErrNoActiveCluster`. With `SwitchOpts.WaitForActive`
+  they wait for an active pool until the request context is done; a request
+  without a context waits without a limit.
+* A stream or a prepared statement stays on the pool where it was created: a
+  transaction must not move between clusters. After a switch its requests
+  fail once that pool is parked; create a new one then.
+* When a request result is read, `GeoPool` reports errors to an
+  `ErrorReporter` once, including server errors in `GetResponse`. For a
+  connection-bound request, such as a prepared statement execution, it
+  reports the pool that owns the connection, even if another pool is active.
+* A watcher follows the active pool: after a switch it is registered on the
+  new pool, and the callback gets the current value from it, and it is
+  unregistered on the previous one.
+* `Switch()` returns the underlying switch for events, `Active` and
+  `WaitActive`. `Close` stops the switch and does not close the pools.
+
+### Failover by the errors of passive clusters
+
+`FailoverSource[M]` is a source for clusters that decide by themselves
+whether they serve requests, when the application has no status to follow
+and learns it only from the errors of requests. An operator switches the
+clusters by `Set`, for example from an HTTP handler, and the source moves
+away from a cluster that has become passive by itself.
+
+```go
+// The pools fence the instances that reject requests.
+opts := pool.Opts[Meta]{Fence: pool.FenceOpts{IsFenced: isPassive, Probe: probe}}
+dc1, _ := pool.New(opts, dc1Instances...)
+dc2, _ := pool.New(opts, dc2Instances...)
+pools := map[string]*pool.Pool[Meta]{"dc1": dc1, "dc2": dc2}
+
+src, err := pool.NewFailoverSource(pools, []string{"dc1", "dc2"}, "dc1",
+	pool.FailoverOpts{RetryAfter: 10 * time.Second, Logger: logger})
+if err != nil {
+	return err
+}
+geo, err := pool.NewGeoPool(pools, src, pool.SwitchOpts[*pool.Pool[Meta]]{})
+if err != nil {
+	return err
+}
+
+// The operator switches the clusters: POST /switch?to=dc2.
+http.HandleFunc("POST /switch", func(w http.ResponseWriter, r *http.Request) {
+	if err := src.Set(r.URL.Query().Get("to")); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	}
+})
+```
+
+* **A cluster is passive as a whole, not by one instance.** A single
+  instance that has lost its coordinator is fenced by its pool, and its
+  cluster stays active. The source moves away when `FailoverOpts.IsPassive`
+  reports true for the `Summary` of the active pool: by default
+  (`MostFenced`) when most of its ready instances are fenced. A cluster whose
+  instances are down is not passive: it may be just unreachable from this
+  application instance.
+* **The next cluster is checked by its own responses.** The source tries the
+  clusters in the given order. The pool of the next cluster is parked and
+  knows nothing about it until the switch activates it; then its instances
+  are fenced by the requests, or by `Probe` before any request.
+* **No bouncing.** A cluster that has been found passive is not made active
+  automatically for `FailoverOpts.RetryAfter` (5 seconds by default). If the
+  next cluster is passive too, for example in the middle of a switchover when
+  replication has not caught up yet, no cluster is active: requests fail with
+  `ErrNoActiveCluster` or wait with `SwitchOpts.WaitForActive`. After
+  `RetryAfter` the clusters are tried again. With `Probe` a passive cluster is
+  found out before it gets a single request.
+* **The operator decides.** `Set(name)` makes the cluster active at any
+  time, forgets the clusters found passive and keeps the choice for
+  `RetryAfter` even if the cluster turns out passive. `Set("")` makes no
+  cluster active, and the source does not pick one by itself until the next
+  successful `Set`. An unknown name returns `ErrUnknownTarget` without
+  changing the state of the source.
+
+Safety is the business of the clusters: they must reject the requests they
+cannot serve, reads included. The source cares only about availability.
+Application instances decide independently, so for a moment one of them may
+send requests to the previous cluster and another one to the next; the
+passive cluster rejects them.
+
+The source logs `LogMsgFailoverPassive` when it leaves a passive cluster and
+`LogMsgFailoverNoTarget` when every cluster is passive; the `Switch` logs and
+events show the switching itself.
 
 ## Testing with pooltest
 
@@ -887,7 +1110,7 @@ func TestFailover(t *testing.T) {
 | `Handler.Deactivated` | `EventDown`, `EventParked`, `EventRemoved` or `EventRoleChanged`. |
 | `Pooler`, `TopologyEditor` interfaces | No equivalent. |
 | `NewConnectorAdapter(pool, mode)` | No `tarantool.Connector` adapter; `Doer(route)` returns a `tarantool.Doer`. |
-| — | `Plan`, `Report`, `Refresh`, `Subscribe`, `WaitFor`, `WaitReady`, `WaitInstance`, `Deactivate`, `Activate`. |
+| — | `Plan`, `Report`, `Refresh`, `Subscribe`, `WaitFor`, `WaitReady`, `WaitInstance`, `Deactivate`, `Activate`, `Switch`. |
 
 Before:
 
@@ -936,7 +1159,7 @@ data, err := p.Do(tarantool.NewCallRequest("get"), xpool.ModeRO).Get()
 | `ErrWrongCheckTimeout` | No equivalent: zero or negative durations mean the defaults. |
 | `ErrIncorrectResponse`, `ErrIncorrectStatus` | Not exported; the reason is in `InstanceState.Err`. |
 | `ErrTooManyArgs`, `ErrContextCanceled` | No equivalent. |
-| — | `ErrDeactivated`, `ErrMultipleMasters`, `ErrWatchUnsupported`. |
+| — | `ErrDeactivated`, `ErrMultipleMasters`, `ErrWatchUnsupported`, and `ErrNoActiveCluster`, `ErrUnknownTarget` of `Switch`. |
 
 ### Behavioural differences
 
@@ -994,8 +1217,14 @@ The prototype does not implement or simplifies the following:
 * A connection has a single observer of results: `ObserveResults` replaces
   the previous one. A monitor that wraps another one chains them itself, as
   fencing does.
+* `FailoverSource` knows only the pools of this application instance: other
+  application instances may decide differently for a moment.
 * An instance whose role check fails or whose status is not `running` is
   reconnected: its connection is closed immediately, not gracefully.
 * `Opts.OnConnect` has no timeout of its own: its context is canceled only by
   `Remove`, `Close` or `Shutdown`, and a hung callback holds the instance
   (and `Deactivate`, which waits for it to be parked).
+* `Switch` does not restart `ActiveSource.Watch` after it returns an error: it
+  logs the error and keeps the last known state.
+* `Switch` retries a failed activation and a failed parking after a fixed
+  delay of one second, and calls its subscribers synchronously.

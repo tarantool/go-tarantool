@@ -53,20 +53,13 @@ func newFencePool(t *testing.T, opts pool.Opts[struct{}],
 	p, err := pool.New(opts, members...)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = p.Close() })
-	require.NoError(t, p.WaitFor(fenceCtx(t), pool.AllReady[struct{}]))
+	require.NoError(t, p.WaitFor(geoCtx(t), pool.AllReady[struct{}]))
 	return p
-}
-
-func fenceCtx(t *testing.T) context.Context {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	t.Cleanup(cancel)
-	return ctx
 }
 
 // call sends a read call and returns the name of the instance that served
 // it, or the error.
-func call(p *pool.Pool[struct{}]) (string, error) {
+func call(p pool.Requester) (string, error) {
 	var res []string
 	if err := p.Do(tarantool.NewCallRequest("f"), pool.ModeRO).GetTyped(&res); err != nil {
 		return "", err
@@ -277,7 +270,7 @@ func TestFence_ClearedOnReconnect(t *testing.T) {
 
 	a.SetResult("a")
 	a.Up()
-	require.NoError(t, p.WaitReady(fenceCtx(t), pool.ModeRO))
+	require.NoError(t, p.WaitReady(geoCtx(t), pool.ModeRO))
 	assert.False(t, fenced(p))
 }
 
