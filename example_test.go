@@ -257,6 +257,41 @@ func ExampleSelectRequest_spaceAndIndexNames() {
 	}
 }
 
+// To get formats of tuples, require the protocol feature in a dialer and use
+// FormattedTuple as a target type.
+func ExampleFormattedTuple() {
+	// Tarantool supports formats of tuples in responses since version 3.0.0.
+	isLess, err := test_helpers.IsTarantoolVersionLess(3, 0, 0)
+	if err != nil || isLess {
+		return
+	}
+
+	formatDialer := dialer
+	formatDialer.RequiredProtocolInfo = tarantool.ProtocolInfo{
+		Features: []iproto.Feature{iproto.IPROTO_FEATURE_DML_TUPLE_EXTENSION},
+	}
+	conn := exampleConnect(formatDialer, opts)
+	defer func() { _ = conn.Close() }()
+
+	key := []any{uint(11)}
+	defer func() {
+		_, _ = conn.Do(tarantool.NewDeleteRequest("schematest").Key(key)).Get()
+	}()
+
+	var tuples []tarantool.FormattedTuple
+	err = conn.Do(tarantool.NewReplaceRequest("schematest").
+		Tuple([]any{uint(11), 1, "hello", 3, 4, "world", nil, nil}),
+	).GetTyped(&tuples)
+	if err != nil {
+		fmt.Printf("Failed to execute the request: %s\n", err)
+		return
+	}
+	for _, tuple := range tuples {
+		value, ok := tuple.Get("name2")
+		fmt.Println(tuple.Format[2].Name, tuple.Format[2].Type, value, ok)
+	}
+}
+
 func ExampleInsertRequest() {
 	conn := exampleConnect(dialer, opts)
 	defer func() { _ = conn.Close() }()

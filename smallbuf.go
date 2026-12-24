@@ -10,6 +10,8 @@ type smallBuf struct {
 	p     int
 	ptr   *[]byte
 	alloc Allocator
+	// tuples contains formats of tuples in the buffer ordered by an offset.
+	tuples []tupleRef
 }
 
 func (s *smallBuf) Read(d []byte) (l int, err error) {
