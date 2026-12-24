@@ -2,7 +2,7 @@ package pool
 
 import "github.com/tarantool/go-tarantool/v3/internal/logging"
 
-// Messages of the pool logs. They do not change between
+// Messages of the pool and switch logs. They do not change between
 // releases, so logs may be filtered by them.
 const (
 	// LogMsgInstanceReady is logged at the debug level when an instance
@@ -54,9 +54,32 @@ const (
 	LogMsgPoolActivated = "pool activated"
 	// LogMsgPoolClosed is logged when Close or Shutdown stops the pool.
 	LogMsgPoolClosed = "pool closed"
+
+	// LogMsgSwitchSourceStopped is logged when the active source of a
+	// Switch stops with an error.
+	LogMsgSwitchSourceStopped = "active source stopped"
+	// LogMsgSwitchUnknownTarget is logged when the source reports a target
+	// unknown to the Switch.
+	LogMsgSwitchUnknownTarget = "source reports an unknown target"
+	// LogMsgSwitchActivateFailed is logged when a target fails to activate.
+	LogMsgSwitchActivateFailed = "failed to activate a target"
+	// LogMsgSwitchDrainTimeout is logged when in-flight calls of a target
+	// are not finished within DrainTimeout: the target is parked after its
+	// last release.
+	LogMsgSwitchDrainTimeout = "in-flight calls are not finished in time"
+	// LogMsgSwitchDeactivateFailed is logged when a target fails to park;
+	// the Switch retries later.
+	LogMsgSwitchDeactivateFailed = "failed to deactivate a target"
+
+	// LogMsgFailoverPassive is logged when a FailoverSource finds the
+	// active cluster passive and moves away from it.
+	LogMsgFailoverPassive = "active cluster is passive"
+	// LogMsgFailoverNoTarget is logged when a FailoverSource finds every
+	// cluster passive: none is active until FailoverOpts.RetryAfter passes.
+	LogMsgFailoverNoTarget = "no cluster can be active"
 )
 
-// Keys of the attributes of the pool logs.
+// Keys of the attributes of the pool and switch logs.
 const (
 	// LogKeyInstance is the instance name. It equals pool.LogKeyInstance of
 	// the v3 pool.
@@ -84,4 +107,10 @@ const (
 	LogKeyGraceful = "graceful"
 	// LogKeyKey is the key of a watcher.
 	LogKeyKey = "key"
+	// LogKeyTarget is the name of a Switch target.
+	LogKeyTarget = "target"
+	// LogKeyFenced is the number of fenced instances.
+	LogKeyFenced = "fenced"
+	// LogKeyReady is the number of ready instances.
+	LogKeyReady = "ready"
 )

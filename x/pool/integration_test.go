@@ -253,6 +253,49 @@ func TestIntegration_DeactivateActivate(t *testing.T) {
 	assert.Equal(t, a.addr, listenOf(t, p.Do(evalListen(), ModeRW)))
 }
 
+func TestIntegration_SwitchBetweenPools(t *testing.T) {
+	dc1 := startTarantool(t)
+	dc2 := startTarantool(t)
+
+	p1, err := New(Opts[zone]{}, instanceOf("dc1-a", dc1))
+	require.NoError(t, err)
+	defer func() { _ = p1.Close() }()
+	p2, err := New(Opts[zone]{}, instanceOf("dc2-a", dc2))
+	require.NoError(t, err)
+	defer func() { _ = p2.Close() }()
+
+	src := NewManualSource("dc1")
+	sw, err := NewSwitch(map[string]*Pool[zone]{"dc1": p1, "dc2": p2}, src,
+		SwitchOpts[*Pool[zone]]{})
+	require.NoError(t, err)
+	defer func() { _ = sw.Close() }()
+
+	_, err = sw.WaitActive(waitCtx(t))
+	require.NoError(t, err)
+
+	served := func() string {
+		var addr string
+		require.NoError(t, sw.Do(waitCtx(t), func(_ string, p *Pool[zone]) error {
+			addr = listenOf(t, p.Do(evalListen(), ModeRW))
+			return nil
+		}))
+		return addr
+	}
+
+	assert.Equal(t, dc1.addr, served())
+	assert.Eventually(t, func() bool { return p2.Summary().Parked == 1 },
+		5*time.Second, 20*time.Millisecond, "the passive pool is parked")
+
+	src.Set("dc2")
+	assert.Eventually(t, func() bool {
+		name, ok := sw.Active()
+		return ok && name == "dc2"
+	}, 10*time.Second, 20*time.Millisecond)
+	assert.Equal(t, dc2.addr, served())
+	assert.Eventually(t, func() bool { return p1.Summary().Parked == 1 },
+		5*time.Second, 20*time.Millisecond, "the previous pool is parked")
+}
+
 func broadcastListen(t *testing.T, ti *tntInstance, suffix string) {
 	t.Helper()
 	conn, err := tarantool.Connect(waitCtx(t), ti.dialer, tarantool.Opts{Timeout: 5 * time.Second})

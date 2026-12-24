@@ -69,7 +69,8 @@ func ExampleFenceOpts() {
 
 // A probe checks a fenced instance when its fence expires and a new
 // connection before it gets requests, so requests do not reach an instance
-// that rejects them.
+// that rejects them. A FailoverSource relies on it to try the clusters again
+// without sending requests to a passive one.
 func ExampleFenceOpts_probe() {
 	isPassive := func(err error) bool {
 		var se tarantool.ServerError
