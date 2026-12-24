@@ -31,7 +31,9 @@ type baseResponse struct {
 	decoded bool
 	// Was the DecodeTyped() func called for this response.
 	decodedTyped bool
-	err          error
+	// Was the unwrapTuples() func succeeded for this response.
+	unwrapped bool
+	err       error
 }
 
 func createBaseResponse(header Header, body io.Reader) (baseResponse, error) {
@@ -49,6 +51,19 @@ func createBaseResponse(header Header, body io.Reader) (baseResponse, error) {
 	}
 
 	return baseResponse{header: header, buf: smallBuf{b: data}}, nil
+}
+
+// unwrapTuples prepares the response body with tuple extension values for
+// decoding.
+func (resp *baseResponse) unwrapTuples() error {
+	if resp.unwrapped {
+		return nil
+	}
+	if err := resp.buf.unwrapTuples(); err != nil {
+		return err
+	}
+	resp.unwrapped = true
+	return nil
 }
 
 func (resp *baseResponse) Release() {
@@ -344,6 +359,11 @@ func (resp *baseResponse) Decode() ([]any, error) {
 	resp.decoded = true
 	var err error
 	if resp.buf.Len() > 2 {
+		if err = resp.unwrapTuples(); err != nil {
+			resp.err = err
+			return nil, resp.err
+		}
+
 		offset := resp.buf.Offset()
 		defer func() {
 			_ = resp.buf.Seek(offset)
@@ -399,6 +419,11 @@ func (resp *SelectResponse) Decode() ([]any, error) {
 	resp.decoded = true
 	var err error
 	if resp.buf.Len() > 2 {
+		if err = resp.unwrapTuples(); err != nil {
+			resp.err = err
+			return nil, resp.err
+		}
+
 		offset := resp.buf.Offset()
 		defer func() {
 			_ = resp.buf.Seek(offset)
@@ -462,6 +487,11 @@ func (resp *ExecuteResponse) Decode() ([]any, error) {
 	resp.decoded = true
 	var err error
 	if resp.buf.Len() > 2 {
+		if err = resp.unwrapTuples(); err != nil {
+			resp.err = err
+			return nil, resp.err
+		}
+
 		offset := resp.buf.Offset()
 		defer func() {
 			_ = resp.buf.Seek(offset)
@@ -522,13 +552,33 @@ func (resp *ExecuteResponse) Decode() ([]any, error) {
 	return resp.data, resp.err
 }
 
-func decodeTypedCommonField(d *msgpack.Decoder, res any, cd int,
+// decodeTypedData decodes the data of a response body into res. The left
+// argument is a count of body fields that are not decoded yet, including
+// the data.
+func decodeTypedData(d *msgpack.Decoder, buf *smallBuf, res any, left int) error {
+	if left <= 1 {
+		return d.Decode(res)
+	}
+
+	// A custom decoder may leave a part of the data unread, so it can not be
+	// used to find the next field.
+	end, ok := skipValue(buf.b, buf.p, nil)
+	if err := d.Decode(res); err != nil {
+		return err
+	}
+	if ok {
+		return buf.Seek(end)
+	}
+	return nil
+}
+
+func decodeTypedCommonField(d *msgpack.Decoder, buf *smallBuf, res any, cd int, left int,
 	info *decodeInfo) (bool, error) {
 	var err error
 
 	switch iproto.Key(cd) {
 	case iproto.IPROTO_DATA:
-		if err = d.Decode(res); err != nil {
+		if err = decodeTypedData(d, buf, res, left); err != nil {
 			return false, err
 		}
 	case iproto.IPROTO_ERROR:
@@ -550,6 +600,10 @@ func (resp *baseResponse) DecodeTyped(res any) error {
 
 	var err error
 	if resp.buf.Len() > 0 {
+		if err = resp.unwrapTuples(); err != nil {
+			return err
+		}
+
 		offset := resp.buf.Offset()
 		defer func() {
 			_ = resp.buf.Seek(offset)
@@ -569,7 +623,7 @@ func (resp *baseResponse) DecodeTyped(res any) error {
 			if cd, err = smallInt(d, &resp.buf); err != nil {
 				return err
 			}
-			decoded, err := decodeTypedCommonField(d, res, cd, info)
+			decoded, err := decodeTypedCommonField(d, &resp.buf, res, cd, l, info)
 			if err != nil {
 				return err
 			}
@@ -591,6 +645,10 @@ func (resp *SelectResponse) DecodeTyped(res any) error {
 
 	var err error
 	if resp.buf.Len() > 0 {
+		if err = resp.unwrapTuples(); err != nil {
+			return err
+		}
+
 		offset := resp.buf.Offset()
 		defer func() {
 			_ = resp.buf.Seek(offset)
@@ -610,7 +668,7 @@ func (resp *SelectResponse) DecodeTyped(res any) error {
 			if cd, err = smallInt(d, &resp.buf); err != nil {
 				return err
 			}
-			decoded, err := decodeTypedCommonField(d, res, cd, info)
+			decoded, err := decodeTypedCommonField(d, &resp.buf, res, cd, l, info)
 			if err != nil {
 				return err
 			}
@@ -639,6 +697,10 @@ func (resp *ExecuteResponse) DecodeTyped(res any) error {
 
 	var err error
 	if resp.buf.Len() > 0 {
+		if err = resp.unwrapTuples(); err != nil {
+			return err
+		}
+
 		offset := resp.buf.Offset()
 		defer func() {
 			_ = resp.buf.Seek(offset)
@@ -657,7 +719,7 @@ func (resp *ExecuteResponse) DecodeTyped(res any) error {
 			if cd, err = smallInt(d, &resp.buf); err != nil {
 				return err
 			}
-			decoded, err := decodeTypedCommonField(d, res, cd, info)
+			decoded, err := decodeTypedCommonField(d, &resp.buf, res, cd, l, info)
 			if err != nil {
 				return err
 			}
