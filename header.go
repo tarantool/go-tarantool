@@ -6,9 +6,8 @@ import "github.com/tarantool/go-iproto"
 type Header struct {
 	// RequestId is an id of a corresponding request.
 	RequestId uint32
-	// Error is a response error. It could be used
-	// to check that response has or hasn't an error without decoding.
-	// Error == ErrorNo (iproto.ER_UNKNOWN) if there is no error.
-	// Otherwise, it contains an error code from iproto.Error enumeration.
+	// Error is the server error code or ErrorNo on success. To distinguish
+	// ER_UNKNOWN from success, use HasError() on standard responses or
+	// decode the response body.
 	Error iproto.Error
 }

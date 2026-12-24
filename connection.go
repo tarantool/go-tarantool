@@ -269,6 +269,10 @@ const (
 	// If no request answered during timeout period, this request is aborted.
 	// If no timeout period is set, it will wait forever.
 	RLimitWait
+
+	// Watch acknowledgements and unsubscriptions do not expect replies.
+	// They must make progress even when all request slots are occupied.
+	rLimitBypass
 )
 
 // Opts is a way to configure Connection.
@@ -1110,7 +1114,13 @@ func (conn *Connection) newFuture(req Request, action RLimitAction) (fut *future
 			conn.holdRateLimit(fut)
 		default:
 			runtime.Gosched()
+			var done <-chan struct{}
+			if ctx != nil {
+				done = ctx.Done()
+			}
 			select {
+			case <-done:
+				// send checks the context and unlinks the future before packing.
 			case conn.rlimit <- struct{}{}:
 				conn.holdRateLimit(fut)
 			case <-fut.WaitChan():
@@ -1184,14 +1194,15 @@ func (conn *Connection) send(req Request, streamId uint64, action RLimitAction) 
 		return fut
 	}
 
-	if req.Ctx() != nil {
+	if ctx := req.Ctx(); ctx != nil {
 		select {
-		case <-req.Ctx().Done():
-			conn.cancelFuture(fut, fmt.Errorf("context is done (request ID %d)", fut.requestId))
+		case <-ctx.Done():
+			conn.cancelFuture(fut, fmt.Errorf("context is done (request ID %d): %w",
+				fut.requestId, context.Cause(ctx)))
 			return fut
 		default:
 		}
-		conn.startContextWatchdog(req.Ctx(), fut)
+		conn.startContextWatchdog(ctx, fut)
 	}
 	conn.putFuture(fut, req, streamId)
 
@@ -1506,6 +1517,9 @@ func subscribeWatchChannel(conn *Connection, key string, duringDial bool) (chan 
 				action := conn.opts.RLimitAction
 				if duringDial {
 					action = RLimitDrop
+				} else if d, ok := conn.dialer.(interface{ BypassWatchRateLimit() bool }); ok &&
+					d.BypassWatchRateLimit() {
+					action = rLimitBypass
 				}
 				fut := conn.send(newWatchRequest(key), ignoreStreamId, action)
 				if _, err := fut.Get(); err != nil {
@@ -1644,7 +1658,7 @@ func (conn *Connection) newWatcherImpl(key string, callback WatchCallback,
 					// request will not be finished by a small per-request
 					// timeout.
 					req := newWatchRequest(key).Context(context.Background())
-					_, _ = conn.Do(req).Get()
+					_, _ = conn.send(req, ignoreStreamId, rLimitBypass).Get()
 				}
 			}
 
@@ -1667,7 +1681,7 @@ func (conn *Connection) newWatcherImpl(key string, callback WatchCallback,
 						// not be finished by a small per-request timeout to
 						// avoid lost of the request.
 						req := newUnwatchRequest(key).Context(context.Background())
-						_, _ = conn.Do(req).Get()
+						_, _ = conn.send(req, ignoreStreamId, rLimitBypass).Get()
 					}
 					conn.watchMap.Delete(key)
 					close(state.unready)

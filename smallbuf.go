@@ -10,6 +10,8 @@ type smallBuf struct {
 	p     int
 	ptr   *[]byte
 	alloc Allocator
+	// The IPROTO error bit distinguishes ER_UNKNOWN (code zero) from success.
+	isError bool
 }
 
 func (s *smallBuf) Read(d []byte) (l int, err error) {

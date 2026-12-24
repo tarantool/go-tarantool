@@ -34,6 +34,13 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   `Close`.
 - Add `Connection.InFlight()` method that returns the number of requests
   that are sent through the connection and are not completed yet.
+- Add `x/pool`, an experimental connection pool for go-tarantool v4. It
+  supports typed instance metadata, pluggable balancers and role tracking.
+  A custom `Monitor` can report roles and exclude instances from routing
+  without closing their connections. `Opts.Fence` can also exclude them
+  based on request errors.
+  `x/pool/pooltest` provides fake instances for tests without Tarantool.
+  Both APIs may change in any release.
 
 ### Changed
 
@@ -66,6 +73,9 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   `ConnectionPool` read them without synchronization.
 * `FdDialer` could close the caller's socket descriptor during garbage
   collection, causing later dials to fail with `bad file descriptor`.
+* With `RLimitWait`, canceling a request now interrupts its wait for a
+  slot. Watch acknowledgements and unsubscriptions no longer need a slot,
+  so a pending request cannot block watcher teardown.
 * With `RLimitWait`, reconnect and `Close()` could hang if the internal
   `box.shutdown` subscription waited for a rate limit slot or for another
   subscription to the same key.

@@ -80,7 +80,6 @@ type watchRequest struct {
 	baseRequest
 
 	key string
-	ctx context.Context
 }
 
 // newWatchRequest returns a new watchRequest.
@@ -117,7 +116,6 @@ type unwatchRequest struct {
 	baseRequest
 
 	key string
-	ctx context.Context
 }
 
 // newUnwatchRequest returns a new unwatchRequest.
