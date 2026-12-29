@@ -1,0 +1,24 @@
+#!/bin/sh
+# A replacement of tt v3. Every build adds a line to $FAKE_DIR/builds, the
+# optional script $FAKE_DIR/hook runs in the middle of a build.
+case "$*" in
+version)
+    echo "Tarantool CLI version 3.0.0-fake, commit: 1234567"
+    echo "The second line."
+    ;;
+"package build --help")
+    echo "      --locked                 fail if the lock is out of date"
+    ;;
+"package build --locked")
+    echo "$(command -v tarantool)" >>"$FAKE_DIR/builds"
+    mkdir -p .rocks/share/tarantool/rocks
+    if [ -e "$FAKE_DIR/hook" ]; then
+        . "$FAKE_DIR/hook"
+    fi
+    cat app.manifest.lock >.rocks/share/tarantool/rocks/manifest
+    ;;
+*)
+    echo "unexpected arguments: $*"
+    exit 1
+    ;;
+esac

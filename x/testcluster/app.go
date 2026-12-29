@@ -14,15 +14,16 @@ const rocksDir = ".rocks"
 // App is a source of the Lua code that instances run.
 type App interface {
 	// Prepare returns a directory with Lua code and, if there are
-	// dependencies, with .rocks. It is called once per cluster, from Start. The
+	// dependencies, with .rocks. It is called once per cluster, from Start, but
+	// see Modules for the ones there. The
 	// cluster uses the directory in place and does not change it.
 	Prepare(ctx context.Context, env Env) (dir string, err error)
 }
 
 // Env is what an App may need to prepare the code.
 type Env struct {
-	// Tarantool is an absolute path to Tarantool. It is the one of the first
-	// instance.
+	// Tarantool is an absolute path to Tarantool. For Spec.App it is the one of
+	// the first instance.
 	Tarantool string
 	// Version is its version as it prints it, for example
 	// "Tarantool 3.8.1-0-ge643f88a5e0c".
@@ -33,7 +34,7 @@ type Env struct {
 }
 
 // AppFunc is a function that implements App. It is a way to build or to
-// download an application.
+// download an application. See Package for the applications of tt v3.
 type AppFunc func(ctx context.Context, env Env) (dir string, err error)
 
 // Prepare calls the function.

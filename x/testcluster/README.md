@@ -64,11 +64,40 @@ for `test_helpers` work without changes if they need only one instance.
 
 ## Lua modules
 
-| `Spec.App` | Modules |
-| --- | --- |
-| Not set | Only the ones built into Tarantool. |
-| `Dir(dir)` | `.rocks` in the directory, if there is one. |
-| `AppFunc(f)` | Whatever the function installs. |
+| `Spec.App` | `tt` | Modules |
+| --- | --- | --- |
+| Not set | Not needed | Only the ones built into Tarantool. |
+| `Dir(dir)` | Not needed | `.rocks` in the directory, if there is one. |
+| `AppFunc(f)` | Not needed | Whatever the function installs. |
+| `Package(dir)` | v3, only to build | From `app.manifest.toml` and `app.manifest.lock`. |
+
+If versions of Tarantool need different versions of modules, keep them in separate
+directories and leave only the common code in `App`:
+
+```go
+App:  testcluster.Dir("testdata/app"),
+Init: "init.lua",
+Modules: []testcluster.Modules{
+	{Since: "3.0", From: testcluster.Package("testdata/modules/3")},
+	{Since: "2.11", From: testcluster.Dir("testdata/modules/2.11")},
+},
+```
+
+Every instance gets the modules with the newest suitable `Since`, in a cluster of
+mixed versions too. A missing `.rocks` is an error there. For 2.11, install it before
+the tests with pinned versions, for example `tt rocks install crud 1.9.0` with `tt`
+v2.
+
+`Package` runs `tt package build --locked` only if something has changed since the
+last build. So a CI job may restore `.rocks`, with its hidden files, from a cache
+and have no `tt`. The key of the cache is made of the system, the version of
+Tarantool and the hashes of the manifest and of the lock file.
+
+`tt` v3 does not support Tarantool 2.11, so `Package` fails there.
+
+For Tarantool 2.11, or without `tt` v3, install the modules in any other way and set
+`TNT_TEST_TT=off`: `Package` uses `.rocks` as it is then. Add `.rocks` and `_build`,
+which `tt` creates too, to `.gitignore`.
 
 ## Files of a failed test
 

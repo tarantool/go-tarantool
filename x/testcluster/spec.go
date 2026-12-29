@@ -25,9 +25,24 @@ type Spec struct {
 	// App is the source of Lua code. It may be nil if the options and the
 	// modules built into Tarantool are enough.
 	App App
+	// Modules are Lua modules that depend on the version of Tarantool. For each
+	// instance, the entry with the newest Since that is not newer than its
+	// Tarantool is used, and it is an error if there is none. So the code of App
+	// is common, and a cluster of mixed versions gets several sets of modules:
+	//
+	//	App:  testcluster.Dir("testdata/app"),
+	//	Init: "init.lua",
+	//	Modules: []testcluster.Modules{
+	//	    {Since: "3.0", From: testcluster.Package("testdata/modules/3")},
+	//	    {Since: "2.11", From: testcluster.Dir("testdata/modules/2.11")},
+	//	},
+	//
+	// If the same modules suit all the versions, it is not needed: they may be
+	// in .rocks of App. It is an error to have both.
+	Modules []Modules
 	// Init is a path to a Lua script relative to the directory of App. Every
 	// instance runs it after box.cfg. The script can require modules from its
-	// directory, from .rocks there and from .rocks of App. An
+	// directory, from .rocks there, from .rocks of App and from Modules. An
 	// error in it terminates the instance, and so fails Start.
 	//
 	// The script runs on read-only instances too, so changes of the schema are
@@ -202,6 +217,10 @@ func (s Spec) validate() error {
 			return errors.New("InitScript can't be used with BackendConfig: " +
 				"it calls box.cfg itself")
 		}
+	}
+
+	if err := validateModules(s.Modules); err != nil {
+		return err
 	}
 
 	if s.StartTimeout < 0 {

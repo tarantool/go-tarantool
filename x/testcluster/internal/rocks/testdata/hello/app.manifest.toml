@@ -1,0 +1,11 @@
+manifest_version = "0.1"
+
+[package]
+name = "testapp"
+
+[platform]
+tarantool = ">=3.0.0"
+tt = ">=3.0.0-alpha.2"
+
+[dependencies]
+hello = "1.0.0"

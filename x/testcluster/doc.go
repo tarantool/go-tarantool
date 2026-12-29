@@ -17,6 +17,8 @@
 //     does not let a test pass if the test has not handled that;
 //   - keeps logs, snapshots and xlogs of a failed test;
 //   - changes the leader and the options of a running cluster;
+//   - installs Lua modules with tt v3 if it is needed, see [Package], and
+//     chooses them by the version of Tarantool, see [Modules];
 //   - uses unix sockets, so there are no conflicts of ports.
 //
 // One [Spec] works on Tarantool 2.11 and on Tarantool 3.x, see [Backend].
@@ -49,6 +51,8 @@
 //
 // The TARANTOOL_BIN environment variable is a path to Tarantool. It is
 // "tarantool" from PATH by default.
+//
+// The TNT_TEST_TT environment variable tells whether [Package] may call tt.
 //
 // Instances inherit the environment, except for the TT_* variables: they would
 // override the configuration of the cluster.

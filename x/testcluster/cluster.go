@@ -39,6 +39,7 @@ type Cluster struct {
 	name    string
 	backend Backend
 	app     App
+	modules []Modules
 	// init is Spec.Init or, if initScript is true, Spec.InitScript.
 	init       string
 	initScript bool
@@ -127,6 +128,7 @@ func newCluster(spec Spec) (*Cluster, error) {
 	c := &Cluster{
 		name:       spec.Name,
 		app:        spec.App,
+		modules:    slices.Clone(spec.Modules),
 		init:       cmp.Or(spec.Init, spec.InitScript),
 		initScript: spec.InitScript != "",
 		boxCfg:     maps.Clone(spec.BoxCfg),
@@ -255,6 +257,14 @@ func (c *Cluster) addInstances(spec Spec) error {
 	backend := spec.Backend
 	if c.initScript {
 		backend = BackendScript
+	}
+
+	if len(spec.Modules) > 0 {
+		for _, v := range versions {
+			if _, err := chooseModules(spec.Modules, v); err != nil {
+				return err
+			}
+		}
 	}
 
 	var err error
@@ -486,6 +496,10 @@ func (c *Cluster) start(ctx context.Context) error {
 		if err := linkRocks(appDir, c.Dir()); err != nil {
 			return err
 		}
+	}
+
+	if err := c.linkModules(ctx, appDir); err != nil {
+		return err
 	}
 
 	c.initPath = c.initIn(appDir)

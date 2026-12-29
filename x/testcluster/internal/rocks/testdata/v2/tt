@@ -1,0 +1,8 @@
+#!/bin/sh
+# A replacement of tt v2: it has no "package" command.
+if [ "$1" = version ]; then
+    echo "Tarantool CLI version 2.11.0, linux/amd64. commit: 1234567"
+    exit 0
+fi
+echo "Error: unknown command $1"
+exit 1
