@@ -58,6 +58,9 @@ type Cluster struct {
 
 	settingsMu sync.Mutex
 	settings   settings
+	// updating is a lock of Update. It protects the files of the configuration
+	// after the start.
+	updating chan struct{}
 	// initPath is an absolute path to init or an empty string. It is set by
 	// Start.
 	initPath string
@@ -133,6 +136,7 @@ func newCluster(spec Spec) (*Cluster, error) {
 		stopTimeout: stopTimeout,
 		env:         instanceEnv(os.Environ()),
 		logf:        func(string, ...any) {},
+		updating:    make(chan struct{}, 1),
 		settings:    settings{config: config, replicasets: spec.topologyReplicasets()},
 	}
 	if c.timeout == 0 {
@@ -574,6 +578,9 @@ func (c *Cluster) close(options closeOptions) error {
 		})
 		c.kept = options.keep || options.keepUnclean && c.stopErr != nil
 
+		// An update is interrupted by the flag, and the next ones do not start.
+		c.updating <- struct{}{}
+		defer func() { <-c.updating }()
 		c.journal.add(event{Event: "close"})
 
 		err := errors.Join(c.stopErr, c.each(func(_ int, i *Instance) error {

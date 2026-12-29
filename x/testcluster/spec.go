@@ -71,7 +71,7 @@ type Spec struct {
 	// on a writable instance after the script.
 	//
 	// The cluster does not manage the leaders: Replicaset.Leader is only
-	// passed to the script.
+	// passed to the script, and Cluster.Update is not supported.
 	InitScript string
 	// Replicasets are the replicasets of the cluster. At least one is
 	// required.

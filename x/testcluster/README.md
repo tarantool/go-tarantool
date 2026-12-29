@@ -27,6 +27,13 @@ func TestClient(t *testing.T) {
 }
 ```
 
+The leader and, on Tarantool 3.x, the options can be changed on the fly:
+
+```go
+err := c.Update(ctx, testcluster.SetLeader("r1", "b"), testcluster.SetConfig(
+	map[string]any{"iproto": map[string]any{"readahead": 32640}}))
+```
+
 Use `New`, `Start` and `Close` instead of `Run` to share a cluster between
 tests in `TestMain`.
 
@@ -41,6 +48,8 @@ environment variable, or `tarantool` is taken from `PATH`.
 | Works with | 3.x | 2.11, 3.x and a mix of them |
 | Instances are configured with | `config.yaml` | `box.cfg` |
 | Options | `Spec.Config` | `Spec.BoxCfg` |
+
+`SetLeader` works with both backends, and `SetConfig` only with `BackendConfig`.
 
 `Spec.Init` works in the same way with both of them. If a test needs options
 and has to run on both versions, set both `Config` and `BoxCfg`: options that
@@ -68,8 +77,9 @@ for `test_helpers` work without changes if they need only one instance.
 ```text
 $TNT_TEST_ARTIFACTS/<package>/<test>/
 ├── summary.md         # The errors, the versions and the ends of the logs.
-├── events.jsonl       # Starts, exits and failed waits with the time.
+├── events.jsonl       # Starts, exits, updates and failed waits with the time.
 ├── config.yaml        # Or <instance>.lua with BackendScript.
+├── config.1.yaml      # The previous versions, if Update was called.
 └── <instance>/
     ├── tarantool.log  # The output of all the runs.
     ├── state.json     # box.info, config:info() and fiber.info() at the end.

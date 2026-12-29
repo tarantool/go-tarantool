@@ -65,6 +65,11 @@ func TestInitScript(t *testing.T) {
 	res, err = c.Instance("a").Eval(ctx, `return box.space.kv:count()`)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, res[0])
+
+	err = c.Update(ctx, testcluster.SetLeader("r1", "a"))
+	require.ErrorIs(t, err, testcluster.ErrUnsupported)
+	err = c.Update(ctx)
+	require.ErrorIs(t, err, testcluster.ErrUnsupported)
 }
 
 // TestInitScript_socketPath is not parallel, since it changes the environment.

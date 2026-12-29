@@ -36,8 +36,8 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   that are sent through the connection and are not completed yet.
 - Add the experimental `x/testcluster` package that starts a real Tarantool
   cluster for tests: it waits for the readiness, stops, kills, pauses and
-  restarts instances, and keeps logs, data and a summary of a failed test. It
-  supports Tarantool 2.11 and 3.x.
+  restarts instances, changes leaders and options on the fly, and keeps
+  logs, data and a summary of a failed test. It supports Tarantool 2.11 and 3.x.
 
 ### Changed
 

@@ -16,6 +16,7 @@
 //   - fails at once with an exit status and a log if an instance dies, and
 //     does not let a test pass if the test has not handled that;
 //   - keeps logs, snapshots and xlogs of a failed test;
+//   - changes the leader and the options of a running cluster;
 //   - uses unix sockets, so there are no conflicts of ports.
 //
 // One [Spec] works on Tarantool 2.11 and on Tarantool 3.x, see [Backend].

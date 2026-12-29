@@ -73,6 +73,7 @@ func TestReport(t *testing.T) {
 			require.NoError(t, c.Instance("b").Restart(ctx))
 			require.NoError(t, c.Instance("d").Pause())
 			require.NoError(t, c.Instance("e").Kill())
+			require.NoError(t, c.Update(ctx, testcluster.SetLeader("r1", "b")))
 			_, err := c.Instance("a").Eval(ctx, "require('log').info('```` in the log')")
 			require.NoError(t, err)
 			require.Error(t, c.Wait(ctx, testcluster.LeaderIs("r2", "x")))
@@ -92,6 +93,8 @@ func TestReport(t *testing.T) {
 				require.NotEmpty(t, e.Status)
 			case "wait_failed":
 				require.Contains(t, e.Error, `unknown instance "x"`)
+			case "update":
+				require.Equal(t, []string{`SetLeader("r1", "b")`}, e.Details)
 			}
 			events = append(events, short{e.Event, e.Instance})
 		}
@@ -100,8 +103,8 @@ func TestReport(t *testing.T) {
 			{"start", "e"}, {"ready", ""},
 			{"stop", "b"}, {"exit", "b"}, {"start", "b"}, {"ready", "b"},
 			{"pause", "d"}, {"kill", "e"}, {"exit", "e"},
-			{"wait_failed", ""},
-		}, events[:15])
+			{"update", ""}, {"updated", ""}, {"wait_failed", ""},
+		}, events[:17])
 		require.Equal(t, short{"close", ""}, events[len(events)-1])
 
 		// The paused and the stopped ones can't answer.
