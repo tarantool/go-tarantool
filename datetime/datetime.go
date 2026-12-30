@@ -350,11 +350,8 @@ func datetimeDecoder(d *msgpack.Decoder, v reflect.Value, extLen int) error {
 	}
 
 	b := make([]byte, extLen)
-	switch n, err := d.Buffered().Read(b); {
-	case err != nil:
+	if err := d.ReadFull(b); err != nil {
 		return err
-	case n < extLen:
-		return fmt.Errorf("msgpack: unexpected end of stream after %d datetime bytes", n)
 	}
 
 	ptr := v.Addr().Interface().(*Datetime)

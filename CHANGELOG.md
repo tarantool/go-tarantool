@@ -109,6 +109,10 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   CRUD results with a `nil` list, and a greeting with a short salt.
 * `datetime.Interval` and UUID decoders ignored the size of the encoded value,
   so a malformed value affected decoding of the values that follow it.
+* SQL metadata decoding now uses the column name for a `nil` span, as
+  specified by Tarantool.
+* UUID, datetime, decimal and Arrow decoders reported an unexpected end of
+  stream when a reader returned a complete value in multiple reads.
 * `decimal.Decimal.UnmarshalMsgpack()` and
   `datetime.Datetime.UnmarshalMsgpack()` panicked on too short data. A decimal
   number with an exponent that Tarantool does not support is an error now.

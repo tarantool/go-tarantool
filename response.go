@@ -121,6 +121,7 @@ func (meta *ColumnMetaData) DecodeMsgpack(d *msgpack.Decoder) error {
 	if l == 0 {
 		return fmt.Errorf("map len doesn't match: %d", l)
 	}
+	var spanIsName bool
 	for i := 0; i < l; i++ {
 		var mk uint64
 		var mv any
@@ -143,6 +144,11 @@ func (meta *ColumnMetaData) DecodeMsgpack(d *msgpack.Decoder) error {
 		case iproto.IPROTO_FIELD_IS_AUTOINCREMENT:
 			meta.FieldIsAutoincrement, ok = mv.(bool)
 		case iproto.IPROTO_FIELD_SPAN:
+			// Tarantool sends nil when the span matches the column name.
+			spanIsName = mv == nil
+			if spanIsName {
+				continue
+			}
 			meta.FieldSpan, ok = mv.(string)
 		default:
 			return fmt.Errorf("failed to decode meta data")
@@ -151,6 +157,9 @@ func (meta *ColumnMetaData) DecodeMsgpack(d *msgpack.Decoder) error {
 			return fmt.Errorf("failed to decode meta data: unexpected type %T of the key %#x",
 				mv, mk)
 		}
+	}
+	if spanIsName {
+		meta.FieldSpan = meta.FieldName
 	}
 	return nil
 }

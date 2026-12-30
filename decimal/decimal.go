@@ -144,11 +144,8 @@ func decimalEncoder(e *msgpack.Encoder, v reflect.Value) ([]byte, error) {
 func decimalDecoder(d *msgpack.Decoder, v reflect.Value, extLen int) error {
 	b := make([]byte, extLen)
 
-	switch n, err := d.Buffered().Read(b); {
-	case err != nil:
+	if err := d.ReadFull(b); err != nil {
 		return err
-	case n < extLen:
-		return fmt.Errorf("msgpack: unexpected end of stream after %d decimal bytes", n)
 	}
 
 	ptr := v.Addr().Interface().(*Decimal)

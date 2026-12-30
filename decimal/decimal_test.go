@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -432,6 +433,11 @@ func TestMPDecode(t *testing.T) {
 			require.NoError(t, err, "decimal.NewFromString() failed")
 			require.True(t, decExpected.Equal(decActual.Decimal),
 				"Decoded decimal ('%s') is incorrect", testcase.mpBuf)
+
+			dec := msgpack.NewDecoder(iotest.OneByteReader(bytes.NewReader(mpBuf)))
+			var streamed Decimal
+			require.NoError(t, dec.Decode(&streamed))
+			require.Equal(t, decActual, streamed)
 		})
 	}
 }

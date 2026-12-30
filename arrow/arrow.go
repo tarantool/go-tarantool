@@ -43,12 +43,8 @@ func arrowDecoder(d *msgpack.Decoder, v reflect.Value, extLen int) error {
 	arrow := Arrow{
 		data: make([]byte, extLen),
 	}
-	n, err := d.Buffered().Read(arrow.data)
-	if err != nil {
+	if err := d.ReadFull(arrow.data); err != nil {
 		return fmt.Errorf("arrowDecoder: can't read bytes on Arrow decode: %w", err)
-	}
-	if n < extLen || n != len(arrow.data) {
-		return fmt.Errorf("arrowDecoder: unexpected end of stream after %d Arrow bytes", n)
 	}
 
 	v.Set(reflect.ValueOf(arrow))

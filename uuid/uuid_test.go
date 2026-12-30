@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/google/uuid"
@@ -164,6 +165,17 @@ func runTestMain(m *testing.M) int {
 func TestMain(m *testing.M) {
 	code := runTestMain(m)
 	os.Exit(code)
+}
+
+func TestUUID_shortReads(t *testing.T) {
+	want := uuid.MustParse("c8f0fa1f-da29-438c-a040-393f1126ad39")
+	data, err := msgpack.Marshal(want)
+	require.NoError(t, err)
+
+	var got uuid.UUID
+	dec := msgpack.NewDecoder(iotest.OneByteReader(bytes.NewReader(data)))
+	require.NoError(t, dec.Decode(&got))
+	require.Equal(t, want, got)
 }
 
 // A UUID with a wrong size must not affect decoding of the values that follow.

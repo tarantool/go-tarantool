@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -931,6 +932,11 @@ func TestMPDecode(t *testing.T) {
 			assert.True(t, tm.Equal(v.ToTime()),
 				"Failed to decode datetime buf '%s', actual %v, expected %v",
 				testcase.mpBuf, testcase.dt, v.ToTime())
+
+			dec := msgpack.NewDecoder(iotest.OneByteReader(bytes.NewReader(buf)))
+			var streamed Datetime
+			require.NoError(t, dec.Decode(&streamed))
+			require.Equal(t, v, streamed)
 		})
 	}
 }

@@ -59,20 +59,9 @@ func encodeUUID(e *msgpack.Encoder, v reflect.Value) error {
 
 // decodeUUID decodes a uuid.UUID value from the msgpack format.
 func decodeUUID(d *msgpack.Decoder, v reflect.Value) error {
-	var bytesCount = uuidSize
-	bytes := make([]byte, bytesCount)
-
-	n, err := d.Buffered().Read(bytes)
-	if err != nil {
+	var id uuid.UUID
+	if err := d.ReadFull(id[:]); err != nil {
 		return fmt.Errorf("msgpack: can't read bytes on uuid decode: %w", err)
-	}
-	if n < bytesCount {
-		return fmt.Errorf("msgpack: unexpected end of stream after %d uuid bytes", n)
-	}
-
-	id, err := uuid.FromBytes(bytes)
-	if err != nil {
-		return fmt.Errorf("msgpack: can't create uuid from bytes: %w", err)
 	}
 
 	v.Set(reflect.ValueOf(id))

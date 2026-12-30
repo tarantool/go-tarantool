@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
@@ -94,6 +95,11 @@ func TestDecodeArrow(t *testing.T) {
 			require.NoError(t, err)
 
 			require.Equal(t, tt.arr, arr.Raw())
+
+			dec = msgpack.NewDecoder(iotest.OneByteReader(bytes.NewReader(tt.enc)))
+			var streamed arrow.Arrow
+			require.NoError(t, dec.Decode(&streamed))
+			require.Equal(t, tt.arr, streamed.Raw())
 		})
 	}
 }

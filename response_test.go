@@ -334,6 +334,25 @@ func TestResponse_DecodeTyped_unhashableKey(t *testing.T) {
 	require.ErrorContains(t, resp.DecodeTyped(&res), "unsupported type of a map key")
 }
 
+func TestExecuteResponse_nilSpan(t *testing.T) {
+	body := []byte{0x81, byte(iproto.IPROTO_METADATA), 0x92,
+		0x82, byte(iproto.IPROTO_FIELD_NAME), 0xa1, 'a', byte(iproto.IPROTO_FIELD_SPAN), 0xc0,
+		0x82, byte(iproto.IPROTO_FIELD_SPAN), 0xc0, byte(iproto.IPROTO_FIELD_NAME), 0xa1, 'b',
+	}
+	resp, err := tarantool.NewExecuteRequest("").Response(tarantool.Header{},
+		bytes.NewReader(body))
+	require.NoError(t, err)
+
+	execResp, ok := resp.(*tarantool.ExecuteResponse)
+	require.True(t, ok)
+	meta, err := execResp.MetaData()
+	require.NoError(t, err)
+	require.Equal(t, []tarantool.ColumnMetaData{
+		{FieldName: "a", FieldSpan: "a"},
+		{FieldName: "b", FieldSpan: "b"},
+	}, meta)
+}
+
 func TestExecuteResponse_metadataType(t *testing.T) {
 	for _, key := range []iproto.MetadataKey{
 		iproto.IPROTO_FIELD_NAME, iproto.IPROTO_FIELD_TYPE, iproto.IPROTO_FIELD_COLL,
