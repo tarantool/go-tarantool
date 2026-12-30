@@ -1,0 +1,50 @@
+name: Prepare tests
+description: >-
+  Install Lua modules for tests, or restore them from a cache, and choose
+  a directory for the files of failed tests. Tarantool and tt must be installed.
+
+inputs:
+  cache:
+    description: >-
+      Whether to use the cache. It is useless if each run has its own build of
+      Tarantool.
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Choose a cache key and a directory for artifacts
+      id: env
+      shell: bash
+      # A part of the modules is installed from the master branches, so the key
+      # has a week number: otherwise the tests would never see new commits.
+      run: |
+        versions=$( (tarantool --version; tt version) | cksum | cut -d ' ' -f 1)
+        echo "key=rocks-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$versions-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+        echo "TNT_TEST_ARTIFACTS=$RUNNER_TEMP/test-artifacts" >> "$GITHUB_ENV"
+
+    # There are no restore-keys: modules for another Tarantool may not work.
+    - name: Restore Lua modules
+      id: restore
+      if: inputs.cache == 'true'
+      uses: actions/cache/restore@v5
+      with:
+        path: |
+          queue/testdata/.rocks
+          crud/testdata/.rocks
+        key: ${{ steps.env.outputs.key }}-${{ hashFiles('Makefile') }}
+
+    - name: Install Lua modules
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      run: make deps
+
+    # The combined actions/cache would not save them if a test fails later.
+    - name: Save Lua modules
+      if: inputs.cache == 'true' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: |
+          queue/testdata/.rocks
+          crud/testdata/.rocks
+        key: ${{ steps.restore.outputs.cache-primary-key }}

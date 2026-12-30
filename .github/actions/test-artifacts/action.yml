@@ -1,0 +1,31 @@
+name: Upload files of failed tests
+description: >-
+  Upload logs, snapshots and xlogs of the Tarantool clusters of failed tests and
+  show the summaries. Call it with "if: always()" after the tests.
+
+inputs:
+  name:
+    description: A name of the artifact. It must be unique in the workflow run.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Show summaries
+      if: always()
+      shell: bash
+      # The size of a step summary is limited to 1 MiB.
+      run: |
+        if [ -n "$TNT_TEST_ARTIFACTS" ] && [ -d "$TNT_TEST_ARTIFACTS" ]; then
+          find "$TNT_TEST_ARTIFACTS" -name summary.md -exec cat {} + > "$RUNNER_TEMP/summary.md"
+          head -c 1000000 "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Upload files
+      if: always() && env.TNT_TEST_ARTIFACTS != ''
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ env.TNT_TEST_ARTIFACTS }}
+        if-no-files-found: ignore
+        retention-days: 14

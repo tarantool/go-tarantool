@@ -68,8 +68,8 @@ jobs:
         with:
           go-version: ${{ inputs.go-version }}
 
-      - name: Install test dependencies
-        run: make deps
+      - name: Prepare tests
+        uses: ./.github/actions/test-deps
 
       - name: Run regression tests
         run: make test
@@ -91,3 +91,12 @@ jobs:
       - name: Check workability of benchmark tests
         if: inputs.go-version == 'stable'
         run: make bench-deps bench DURATION=1x COUNT=1
+
+      - name: Upload files of failed tests
+        if: always()
+        uses: ./.github/actions/test-artifacts
+        with:
+          name: >-
+            tests-${{ inputs.os }}-go-${{ inputs.go-version }}-tarantool-${{
+            inputs.tarantool-version }}${{ inputs.coveralls && '-coveralls' || '' }}${{
+            inputs.fuzzing && '-fuzzing' || '' }}
