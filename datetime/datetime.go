@@ -219,6 +219,11 @@ func (d Datetime) MarshalMsgpack() ([]byte, error) {
 
 // UnmarshalMsgpack implements a custom msgpack unmarshaler.
 func (d *Datetime) UnmarshalMsgpack(data []byte) error {
+	if len(data) != maxSize && len(data) != secondsSize {
+		return fmt.Errorf("invalid data length: got %d, wanted %d or %d",
+			len(data), secondsSize, maxSize)
+	}
+
 	var dt datetime
 
 	sec := binary.LittleEndian.Uint64(data)
@@ -345,11 +350,8 @@ func datetimeDecoder(d *msgpack.Decoder, v reflect.Value, extLen int) error {
 	}
 
 	b := make([]byte, extLen)
-	switch n, err := d.Buffered().Read(b); {
-	case err != nil:
+	if err := d.ReadFull(b); err != nil {
 		return err
-	case n < extLen:
-		return fmt.Errorf("msgpack: unexpected end of stream after %d datetime bytes", n)
 	}
 
 	ptr := v.Addr().Interface().(*Datetime)

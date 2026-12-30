@@ -43,6 +43,11 @@ const (
 	// Decimal external type.
 	decimalExtID     = 1
 	decimalPrecision = 38
+	// maxExponent is the maximum absolute value of an exponent in a decimal
+	// number received from Tarantool: a sum of DEC_MAX_MATH from decNumber
+	// and DECIMAL_MAX_DIGITS. A number with a bigger one takes several bytes,
+	// but its string representation takes gigabytes.
+	maxExponent = 999999 + 76
 )
 
 var (
@@ -118,6 +123,10 @@ func (d *Decimal) UnmarshalMsgpack(data []byte) error {
 		return fmt.Errorf("msgpack: can't encode string (%s) to a decimal number: %w", digits, err)
 	}
 
+	if exp < -maxExponent || exp > maxExponent {
+		return fmt.Errorf("msgpack: unsupported decimal exponent %d", exp)
+	}
+
 	if exp != 0 {
 		dec = dec.Shift(int32(exp))
 	}
@@ -135,11 +144,8 @@ func decimalEncoder(e *msgpack.Encoder, v reflect.Value) ([]byte, error) {
 func decimalDecoder(d *msgpack.Decoder, v reflect.Value, extLen int) error {
 	b := make([]byte, extLen)
 
-	switch n, err := d.Buffered().Read(b); {
-	case err != nil:
+	if err := d.ReadFull(b); err != nil {
 		return err
-	case n < extLen:
-		return fmt.Errorf("msgpack: unexpected end of stream after %d decimal bytes", n)
 	}
 
 	ptr := v.Addr().Interface().(*Decimal)

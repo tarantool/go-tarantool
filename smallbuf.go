@@ -10,6 +10,51 @@ type smallBuf struct {
 	p     int
 	ptr   *[]byte
 	alloc Allocator
+	// checked is true if the rest of the buffer is a value checked by
+	// CheckLast.
+	checked bool
+	// denied are sorted positions in the checked value where ReadByte fails,
+	// see msgpackChecker.
+	denied []int
+	// nextDenied is an index of the first denied position that is not less
+	// than the current one. It is updated by ReadByte.
+	nextDenied int
+}
+
+// Check checks that the MessagePack value at the current position is safe to
+// decode. It must be called before decoding of data received from a network.
+//
+// It returns a position after the value.
+func (s *smallBuf) Check() (int, error) {
+	data, denied, end, err := checkMsgpack(s.b, s.p, s.denied)
+	if err != nil {
+		return 0, err
+	}
+
+	s.b = data
+	s.denied = denied
+	s.nextDenied = 0
+
+	return end, nil
+}
+
+// CheckLast is like Check, but for the last value in the buffer. It drops all data
+// after the value, so a decoder that reads more values than expected does not get
+// to data that is not checked.
+func (s *smallBuf) CheckLast() error {
+	if s.checked {
+		return nil
+	}
+
+	end, err := s.Check()
+	if err != nil {
+		return err
+	}
+
+	s.b = s.b[:end]
+	s.checked = true
+
+	return nil
 }
 
 func (s *smallBuf) Read(d []byte) (l int, err error) {
@@ -29,9 +74,21 @@ func (s *smallBuf) ReadByte() (b byte, err error) {
 	if s.p == len(s.b) {
 		return 0, io.EOF
 	}
+	if s.nextDenied < len(s.denied) && s.isDenied() {
+		return 0, errMsgpackExtAsMap
+	}
 	b = s.b[s.p]
 	s.p++
 	return b, nil
+}
+
+// isDenied returns true if a byte at the current position must not be read by
+// ReadByte.
+func (s *smallBuf) isDenied() bool {
+	for s.nextDenied < len(s.denied) && s.denied[s.nextDenied] < s.p {
+		s.nextDenied++
+	}
+	return s.nextDenied < len(s.denied) && s.denied[s.nextDenied] == s.p
 }
 
 func (s *smallBuf) UnreadByte() error {
@@ -65,6 +122,7 @@ func (s *smallBuf) Seek(offset int) error {
 		return errors.New("too big offset")
 	}
 	s.p = offset
+	s.nextDenied = 0
 	return nil
 }
 

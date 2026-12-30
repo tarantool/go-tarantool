@@ -863,12 +863,15 @@ func (conn *Connection) writer(w writeFlusher, c Conn) {
 	}
 }
 
-func readWatchEvent(reader io.Reader) (connWatchEvent, error) {
+func readWatchEvent(buf *smallBuf) (connWatchEvent, error) {
 	keyExist := false
 	event := connWatchEvent{}
 
-	d := getDecoder(reader)
-	defer putDecoder(d)
+	if err := buf.CheckLast(); err != nil {
+		return event, err
+	}
+
+	d := getDecoder(buf)
 
 	l, err := d.DecodeMapLen()
 	if err != nil {
@@ -888,7 +891,7 @@ func readWatchEvent(reader io.Reader) (connWatchEvent, error) {
 			}
 			keyExist = true
 		case iproto.IPROTO_EVENT_DATA:
-			if event.value, err = d.DecodeInterface(); err != nil {
+			if event.value, err = decodeInterface(d); err != nil {
 				return event, err
 			}
 		default:
@@ -901,6 +904,8 @@ func readWatchEvent(reader io.Reader) (connWatchEvent, error) {
 	if !keyExist {
 		return event, errors.New("watch event does not have a key")
 	}
+
+	putDecoder(d)
 
 	return event, nil
 }
@@ -1357,7 +1362,7 @@ func read(r io.Reader, lenbuf []byte, alloc Allocator) (smallBuf, error) {
 	switch {
 	case length == 0:
 		return smallBuf{}, errors.New("response should not be 0 length")
-	case length > math.MaxUint32:
+	case length > math.MaxInt:
 		return smallBuf{}, errors.New("response is too big")
 	}
 

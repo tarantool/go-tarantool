@@ -61,6 +61,10 @@ func scramble(encodedSalt, pass string) (scramble []byte, err error) {
 	if err != nil {
 		return
 	}
+	if len(salt) < scrambleSize {
+		return nil, fmt.Errorf("unexpected salt size: got %d, wanted at least %d",
+			len(salt), scrambleSize)
+	}
 	step1 := sha1.Sum([]byte(pass))
 	step2 := sha1.Sum(step1[0:])
 	hash := sha1.New() // May be create it once per connection?

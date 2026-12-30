@@ -21,6 +21,9 @@ import (
 
 var ErrEmptyStatistic = errors.New("empty statistic response")
 
+// errEmptyResponse is returned if a response does not have expected data.
+var errEmptyResponse = errors.New("unexpected empty response")
+
 // Queue is a handle to Tarantool queue's tube.
 type Queue interface {
 	// Set queue settings.
@@ -224,7 +227,14 @@ func (q *queue) Exists() (bool, error) {
 		return false, err
 	}
 
-	exist := len(data) != 0 && data[0].(bool)
+	if len(data) == 0 {
+		return false, nil
+	}
+
+	exist, ok := data[0].(bool)
+	if !ok {
+		return false, fmt.Errorf("unexpected type of the response: got %T, wanted bool", data[0])
+	}
 	return exist, nil
 }
 
@@ -249,10 +259,14 @@ func (q *queue) Identify(u *uuid.UUID) (uuid.UUID, error) {
 
 	req := tarantool.NewCallRequest(q.cmds.identify).Args(args)
 	if data, err := q.conn.Do(req).Get(); err == nil {
+		if len(data) == 0 {
+			return uuid.UUID{}, errEmptyResponse
+		}
 		if us, ok := data[0].(string); ok {
 			return uuid.FromBytes([]byte(us))
 		} else {
-			return uuid.UUID{}, fmt.Errorf("unexpected response: %v", data)
+			return uuid.UUID{}, fmt.Errorf("unexpected type of the response: got %T, "+
+				"wanted string", data[0])
 		}
 	} else {
 		return uuid.UUID{}, err
@@ -275,7 +289,8 @@ func (q *queue) put(params ...any) (*Task, error) {
 		q:      q,
 	}
 	req := tarantool.NewCallRequest(q.cmds.put).Args(params)
-	if err := q.conn.Do(req).GetTyped(&qd); err != nil {
+	err := q.conn.Do(req).GetTyped(&qd)
+	if err != nil && !errors.Is(err, errTaskData) {
 		return nil, err
 	}
 	return qd.task, nil
@@ -327,7 +342,8 @@ func (q *queue) take(params any, result ...any) (*Task, error) {
 		qd.result = result[0]
 	}
 	req := tarantool.NewCallRequest(q.cmds.take).Args([]any{params})
-	if err := q.conn.Do(req).GetTyped(&qd); err != nil {
+	err := q.conn.Do(req).GetTyped(&qd)
+	if err != nil && !errors.Is(err, errTaskData) {
 		return nil, err
 	}
 	return qd.task, nil
@@ -420,13 +436,18 @@ func (q *queue) State() (State, error) {
 		return UnknownState, err
 	}
 
+	if len(data) == 0 {
+		return UnknownState, errEmptyResponse
+	}
+
 	if respState, ok := data[0].(string); ok {
 		if state, ok := strToState[respState]; ok {
 			return state, nil
 		}
-		return UnknownState, fmt.Errorf("unknown state: %v", data[0])
+		return UnknownState, fmt.Errorf("unknown state: %s", respState)
 	}
-	return UnknownState, fmt.Errorf("unexpected response: %v", data)
+	return UnknownState, fmt.Errorf("unexpected type of the response: got %T, wanted string",
+		data[0])
 }
 
 // Return the number of tasks in a queue broken down by task_state, and the

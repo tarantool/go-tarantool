@@ -89,12 +89,12 @@ var mpDecodeSamples = map[string]struct {
 	"OuterMapInvalidLen": {
 		[]byte{0xc1},
 		false,
-		regexp.MustCompile(`msgpack: (?:unexpected|invalid|unknown) code.c1 decoding map length`),
+		regexp.MustCompile(`unknown code 0xc1`),
 	},
 	"OuterMapInvalidKey": {
-		[]byte{0x81, 0xc1},
+		[]byte{0x81, 0xc1, 0x00},
 		false,
-		regexp.MustCompile(`msgpack: (?:unexpected|invalid|unknown) code.c1 decoding int64`),
+		regexp.MustCompile(`unknown code 0xc1`),
 	},
 	"OuterMapExtraKey": {
 		[]byte{0x82, 0x00, 0x91, 0x81, 0x02, 0x01, 0x11, 0x00},
@@ -109,7 +109,7 @@ var mpDecodeSamples = map[string]struct {
 	"ArrayInvalidLen": {
 		[]byte{0x81, 0x00, 0xc1},
 		false,
-		regexp.MustCompile(`msgpack: (?:unexpected|invalid|unknown) code.c1 decoding array length`),
+		regexp.MustCompile(`unknown code 0xc1`),
 	},
 	"ArrayZeroLen": {
 		[]byte{0x81, 0x00, 0x90},
@@ -119,61 +119,57 @@ var mpDecodeSamples = map[string]struct {
 	"InnerMapInvalidLen": {
 		[]byte{0x81, 0x00, 0x91, 0xc1},
 		false,
-		regexp.MustCompile(`msgpack: (?:unexpected|invalid|unknown) code.c1 decoding map length`),
+		regexp.MustCompile(`unknown code 0xc1`),
 	},
 	"InnerMapInvalidKey": {
-		[]byte{0x81, 0x00, 0x91, 0x81, 0xc1},
+		[]byte{0x81, 0x00, 0x91, 0x81, 0xc1, 0x00},
 		false,
-		regexp.MustCompile(`msgpack: (?:unexpected|invalid|unknown) code.c1 decoding int64`),
+		regexp.MustCompile(`unknown code 0xc1`),
 	},
 	"InnerMapInvalidErrorType": {
 		[]byte{0x81, 0x00, 0x91, 0x81, 0x00, 0xc1},
 		false,
-		regexp.MustCompile(`msgpack: (?:unexpected|invalid|unknown) code.c1` +
-			` decoding (?:string\/bytes|bytes) length`),
+		regexp.MustCompile(`unknown code 0xc1`),
 	},
 	"InnerMapInvalidErrorFile": {
 		[]byte{0x81, 0x00, 0x91, 0x81, 0x01, 0xc1},
 		false,
-		regexp.MustCompile(`msgpack: (?:unexpected|invalid|unknown) code.c1` +
-			` decoding (?:string\/bytes|bytes) length`),
+		regexp.MustCompile(`unknown code 0xc1`),
 	},
 	"InnerMapInvalidErrorLine": {
 		[]byte{0x81, 0x00, 0x91, 0x81, 0x02, 0xc1},
 		false,
-		regexp.MustCompile(`msgpack: (?:unexpected|invalid|unknown) code.c1 decoding uint64`),
+		regexp.MustCompile(`unknown code 0xc1`),
 	},
 	"InnerMapInvalidErrorMessage": {
 		[]byte{0x81, 0x00, 0x91, 0x81, 0x03, 0xc1},
 		false,
-		regexp.MustCompile(`msgpack: (?:unexpected|invalid|unknown) code.c1 decoding` +
-			` (?:string\/bytes|bytes) length`),
+		regexp.MustCompile(`unknown code 0xc1`),
 	},
 	"InnerMapInvalidErrorErrno": {
 		[]byte{0x81, 0x00, 0x91, 0x81, 0x04, 0xc1},
 		false,
-		regexp.MustCompile(`msgpack: (?:unexpected|invalid|unknown) code.c1 decoding uint64`),
+		regexp.MustCompile(`unknown code 0xc1`),
 	},
 	"InnerMapInvalidErrorErrcode": {
 		[]byte{0x81, 0x00, 0x91, 0x81, 0x05, 0xc1},
 		false,
-		regexp.MustCompile(`msgpack: (?:unexpected|invalid|unknown) code.c1 decoding uint64`),
+		regexp.MustCompile(`unknown code 0xc1`),
 	},
 	"InnerMapInvalidErrorFields": {
 		[]byte{0x81, 0x00, 0x91, 0x81, 0x06, 0xc1},
 		false,
-		regexp.MustCompile(`msgpack: (?:unexpected|invalid|unknown) code.c1 decoding map length`),
+		regexp.MustCompile(`unknown code 0xc1`),
 	},
 	"InnerMapInvalidErrorFieldsKey": {
-		[]byte{0x81, 0x00, 0x91, 0x81, 0x06, 0x81, 0xc1},
+		[]byte{0x81, 0x00, 0x91, 0x81, 0x06, 0x81, 0xc1, 0x00},
 		false,
-		regexp.MustCompile(`msgpack: (?:unexpected|invalid|unknown) code.c1` +
-			` decoding (?:string\/bytes|bytes) length`),
+		regexp.MustCompile(`unknown code 0xc1`),
 	},
 	"InnerMapInvalidErrorFieldsValue": {
 		[]byte{0x81, 0x00, 0x91, 0x81, 0x06, 0x81, 0xa3, 0x6b, 0x65, 0x79, 0xc1},
 		false,
-		regexp.MustCompile(`msgpack: (?:unexpected|invalid|unknown) code.c1 decoding interface{}`),
+		regexp.MustCompile(`unknown code 0xc1`),
 	},
 	"InnerMapExtraKey": {
 		[]byte{0x81, 0x00, 0x91, 0x81, 0x21, 0x00},

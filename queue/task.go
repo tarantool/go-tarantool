@@ -1,11 +1,18 @@
 package queue
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/vmihailenco/msgpack/v5"
 )
+
+// errTaskData is returned if data of a task can't be decoded into a user's value,
+// because it is not a pointer for example. The task itself is valid, so the error
+// is ignored. But decoding of the response must be stopped: the decoder may be in
+// the middle of a value.
+var errTaskData = errors.New("failed to decode task data")
 
 // Task represents a task from Tarantool queue's tube.
 type Task struct {
@@ -31,7 +38,9 @@ func (t *Task) DecodeMsgpack(d *msgpack.Decoder) error {
 		return err
 	}
 	if t.data != nil {
-		_ = d.Decode(t.data)
+		if err = d.Decode(t.data); err != nil {
+			return fmt.Errorf("%w: %w", errTaskData, err)
+		}
 	} else if t.data, err = d.DecodeInterface(); err != nil {
 		return err
 	}

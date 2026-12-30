@@ -302,15 +302,18 @@ func (index *Index) DecodeMsgpack(d *msgpack.Decoder) error {
 		if err != nil {
 			return err
 		}
-		index.Fields = make([]IndexField, fieldCount)
-		for i := 0; i < int(fieldCount); i++ {
-			index.Fields[i] = IndexField{}
-			if index.Fields[i].Id, err = d.DecodeUint32(); err != nil {
+		// The count is just a number, so it could be bigger than the number
+		// of fields in the response.
+		index.Fields = []IndexField{}
+		for range fieldCount {
+			var field IndexField
+			if field.Id, err = d.DecodeUint32(); err != nil {
 				return err
 			}
-			if index.Fields[i].Type, err = d.DecodeString(); err != nil {
+			if field.Type, err = d.DecodeString(); err != nil {
 				return err
 			}
+			index.Fields = append(index.Fields, field)
 		}
 	} else {
 		if err := d.Decode(&index.Fields); err != nil {
@@ -401,6 +404,10 @@ func GetSchema(doer Doer) (Schema, error) {
 	}
 
 	for _, space := range spaces {
+		if space.IndexesById == nil || space.Indexes == nil {
+			// It is not decoded by Space.DecodeMsgpack.
+			return Schema{}, errors.New("unexpected schema format (nil space)")
+		}
 		schema.SpacesById[space.Id] = space
 		schema.Spaces[space.Name] = space
 	}

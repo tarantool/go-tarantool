@@ -1,6 +1,7 @@
 package decimal_test
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
 	"log"
@@ -8,11 +9,13 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tarantool/go-iproto"
 	"github.com/vmihailenco/msgpack/v5"
 
 	. "github.com/tarantool/go-tarantool/v3"
@@ -430,6 +433,11 @@ func TestMPDecode(t *testing.T) {
 			require.NoError(t, err, "decimal.NewFromString() failed")
 			require.True(t, decExpected.Equal(decActual.Decimal),
 				"Decoded decimal ('%s') is incorrect", testcase.mpBuf)
+
+			dec := msgpack.NewDecoder(iotest.OneByteReader(bytes.NewReader(mpBuf)))
+			var streamed Decimal
+			require.NoError(t, dec.Decode(&streamed))
+			require.Equal(t, decActual, streamed)
 		})
 	}
 }
@@ -923,4 +931,34 @@ func TestDecimalStringNegativeTrailingZeros(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDecimal_UnmarshalMsgpack_invalid(t *testing.T) {
+	cases := map[string][]byte{
+		"no data":           {},
+		"no digits":         {0x00},
+		"big scale":         {0xce, 0x7f, 0xff, 0xff, 0xff, 0x1c},
+		"big negative":      {0xd2, 0x80, 0x00, 0x00, 0x00, 0x1c},
+		"overflow of int32": {0xcf, 0, 0, 0, 1, 0, 0, 0, 0, 0x1c},
+	}
+
+	for name, data := range cases {
+		t.Run(name, func(t *testing.T) {
+			var dec Decimal
+			require.Error(t, dec.UnmarshalMsgpack(data))
+		})
+	}
+}
+
+// A number takes several bytes, but up to a megabyte as a string. So values from a
+// response must not be a part of an error.
+func TestDecimal_responseErrorSize(t *testing.T) {
+	number := []byte{0xc7, 0x06, 0x01, 0xce, 0x00, 0x0f, 0x42, 0x3f, 0x1c}
+	resp, err := DecodeBaseResponse(Header{},
+		bytes.NewReader(append([]byte{0x81, byte(iproto.IPROTO_DATA)}, number...)))
+	require.NoError(t, err)
+
+	_, err = resp.Decode()
+	require.Error(t, err)
+	require.Less(t, len(err.Error()), 100)
 }

@@ -457,3 +457,19 @@ func TestStorageCallManyResult_DecodeMsgpackErrorFull(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, mayHaveSideEffects)
 }
+
+func TestResult_DecodeMsgpack_nilArrays(t *testing.T) {
+	data, err := msgpack.Marshal([]any{map[string]any{"metadata": nil}, nil})
+	require.NoError(t, err)
+
+	var result crud.Result
+	require.NoError(t, msgpack.Unmarshal(data, &result))
+	require.Empty(t, result.Metadata)
+
+	data, err = msgpack.Marshal([]any{map[string]any{"results": nil}, nil})
+	require.NoError(t, err)
+
+	var callResult crud.StorageCallManyResult
+	require.NoError(t, msgpack.Unmarshal(data, &callResult))
+	require.Empty(t, callResult.Results)
+}

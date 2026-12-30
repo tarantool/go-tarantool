@@ -1,15 +1,18 @@
 package datetime_test
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
 	"log"
 	"os"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tarantool/go-iproto"
 	"github.com/vmihailenco/msgpack/v5"
 
 	. "github.com/tarantool/go-tarantool/v3"
@@ -929,6 +932,11 @@ func TestMPDecode(t *testing.T) {
 			assert.True(t, tm.Equal(v.ToTime()),
 				"Failed to decode datetime buf '%s', actual %v, expected %v",
 				testcase.mpBuf, testcase.dt, v.ToTime())
+
+			dec := msgpack.NewDecoder(iotest.OneByteReader(bytes.NewReader(buf)))
+			var streamed Datetime
+			require.NoError(t, dec.Decode(&streamed))
+			require.Equal(t, v, streamed)
 		})
 	}
 }
@@ -1004,4 +1012,20 @@ func TestDatetimeString(t *testing.T) {
 func TestMain(m *testing.M) {
 	code := runTestMain(m)
 	os.Exit(code)
+}
+
+func TestDatetime_UnmarshalMsgpack_shortData(t *testing.T) {
+	for _, size := range []int{0, 7, 9, 17} {
+		var dt Datetime
+		require.ErrorContains(t, dt.UnmarshalMsgpack(make([]byte, size)), "invalid data length")
+	}
+}
+
+func TestDatetime_nilInResponse(t *testing.T) {
+	body := []byte{0x81, byte(iproto.IPROTO_DATA), 0x91, 0x81, 0xa1, 'A', 0xc0}
+	resp, err := DecodeBaseResponse(Header{}, bytes.NewReader(body))
+	require.NoError(t, err)
+
+	var values []struct{ A Datetime }
+	require.ErrorContains(t, resp.DecodeTyped(&values), "unexpected MessagePack value")
 }

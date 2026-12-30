@@ -198,6 +198,9 @@ func decodeStringFromBCD(bcdBuf []byte) (string, int, error) {
 	// Get the data without the scale.
 	bcdBuf = buf.Bytes()
 	bufLen := len(bcdBuf)
+	if bufLen == 0 {
+		return "", 0, fmt.Errorf("no digits")
+	}
 
 	// Every nibble contains a digit, and the last low nibble contains a
 	// sign.
