@@ -124,6 +124,7 @@ func (meta *ColumnMetaData) DecodeMsgpack(d *msgpack.Decoder) error {
 	for i := 0; i < l; i++ {
 		var mk uint64
 		var mv any
+		var ok bool
 		if mk, err = d.DecodeUint64(); err != nil {
 			return fmt.Errorf("failed to decode meta data")
 		}
@@ -132,19 +133,23 @@ func (meta *ColumnMetaData) DecodeMsgpack(d *msgpack.Decoder) error {
 		}
 		switch iproto.MetadataKey(mk) {
 		case iproto.IPROTO_FIELD_NAME:
-			meta.FieldName = mv.(string)
+			meta.FieldName, ok = mv.(string)
 		case iproto.IPROTO_FIELD_TYPE:
-			meta.FieldType = mv.(string)
+			meta.FieldType, ok = mv.(string)
 		case iproto.IPROTO_FIELD_COLL:
-			meta.FieldCollation = mv.(string)
+			meta.FieldCollation, ok = mv.(string)
 		case iproto.IPROTO_FIELD_IS_NULLABLE:
-			meta.FieldIsNullable = mv.(bool)
+			meta.FieldIsNullable, ok = mv.(bool)
 		case iproto.IPROTO_FIELD_IS_AUTOINCREMENT:
-			meta.FieldIsAutoincrement = mv.(bool)
+			meta.FieldIsAutoincrement, ok = mv.(bool)
 		case iproto.IPROTO_FIELD_SPAN:
-			meta.FieldSpan = mv.(string)
+			meta.FieldSpan, ok = mv.(string)
 		default:
 			return fmt.Errorf("failed to decode meta data")
+		}
+		if !ok {
+			return fmt.Errorf("failed to decode meta data: unexpected type %T of the key %#x",
+				mv, mk)
 		}
 	}
 	return nil
@@ -198,6 +203,9 @@ func decodeHeader(d *msgpack.Decoder, buf *smallBuf) (Header, iproto.Type, error
 	var l int
 	var code int
 	var err error
+	if _, err = buf.Check(); err != nil {
+		return Header{}, 0, err
+	}
 	d.Reset(buf)
 	if l, err = d.DecodeMapLen(); err != nil {
 		return Header{}, 0, err
@@ -276,11 +284,11 @@ func decodeCommonField(d *msgpack.Decoder, cd int, data *[]any,
 	case iproto.IPROTO_DATA:
 		var res any
 		var ok bool
-		if res, err = d.DecodeInterface(); err != nil {
+		if res, err = decodeInterface(d); err != nil {
 			return false, err
 		}
 		if *data, ok = res.([]any); !ok {
-			return false, fmt.Errorf("result is not array: %v", res)
+			return false, fmt.Errorf("result is not array: %T", res)
 		}
 	case iproto.IPROTO_ERROR:
 		if info.errorExtendedInfo, err = decodeBoxError(d); err != nil {
@@ -306,6 +314,10 @@ func decodeCommonField(d *msgpack.Decoder, cd int, data *[]any,
 		var larr int
 		if larr, err = d.DecodeArrayLen(); err != nil {
 			return false, err
+		}
+
+		if larr < 0 {
+			return false, fmt.Errorf("no features provided in Id response")
 		}
 
 		info.serverProtocolInfo.Features = make([]iproto.Feature, larr)
@@ -344,6 +356,11 @@ func (resp *baseResponse) Decode() ([]any, error) {
 	resp.decoded = true
 	var err error
 	if resp.buf.Len() > 2 {
+		if err = resp.buf.CheckLast(); err != nil {
+			resp.err = err
+			return nil, resp.err
+		}
+
 		offset := resp.buf.Offset()
 		defer func() {
 			_ = resp.buf.Seek(offset)
@@ -353,7 +370,11 @@ func (resp *baseResponse) Decode() ([]any, error) {
 		info := &decodeInfo{}
 
 		d := getDecoder(&resp.buf)
-		defer putDecoder(d)
+		defer func() {
+			if resp.err == nil {
+				putDecoder(d)
+			}
+		}()
 
 		if l, err = d.DecodeMapLen(); err != nil {
 			resp.err = err
@@ -399,6 +420,11 @@ func (resp *SelectResponse) Decode() ([]any, error) {
 	resp.decoded = true
 	var err error
 	if resp.buf.Len() > 2 {
+		if err = resp.buf.CheckLast(); err != nil {
+			resp.err = err
+			return nil, resp.err
+		}
+
 		offset := resp.buf.Offset()
 		defer func() {
 			_ = resp.buf.Seek(offset)
@@ -408,7 +434,11 @@ func (resp *SelectResponse) Decode() ([]any, error) {
 		info := &decodeInfo{}
 
 		d := getDecoder(&resp.buf)
-		defer putDecoder(d)
+		defer func() {
+			if resp.err == nil {
+				putDecoder(d)
+			}
+		}()
 
 		if l, err = d.DecodeMapLen(); err != nil {
 			resp.err = err
@@ -462,6 +492,11 @@ func (resp *ExecuteResponse) Decode() ([]any, error) {
 	resp.decoded = true
 	var err error
 	if resp.buf.Len() > 2 {
+		if err = resp.buf.CheckLast(); err != nil {
+			resp.err = err
+			return nil, resp.err
+		}
+
 		offset := resp.buf.Offset()
 		defer func() {
 			_ = resp.buf.Seek(offset)
@@ -471,7 +506,11 @@ func (resp *ExecuteResponse) Decode() ([]any, error) {
 		info := &decodeInfo{}
 
 		d := getDecoder(&resp.buf)
-		defer putDecoder(d)
+		defer func() {
+			if resp.err == nil {
+				putDecoder(d)
+			}
+		}()
 
 		if l, err = d.DecodeMapLen(); err != nil {
 			resp.err = err
@@ -522,13 +561,19 @@ func (resp *ExecuteResponse) Decode() ([]any, error) {
 	return resp.data, resp.err
 }
 
+func decodeTypedData(d *msgpack.Decoder, res any) (err error) {
+	defer recoverDecode(&err)
+
+	return d.Decode(res)
+}
+
 func decodeTypedCommonField(d *msgpack.Decoder, res any, cd int,
 	info *decodeInfo) (bool, error) {
 	var err error
 
 	switch iproto.Key(cd) {
 	case iproto.IPROTO_DATA:
-		if err = d.Decode(res); err != nil {
+		if err = decodeTypedData(d, res); err != nil {
 			return false, err
 		}
 	case iproto.IPROTO_ERROR:
@@ -545,11 +590,14 @@ func decodeTypedCommonField(d *msgpack.Decoder, res any, cd int,
 	return true, nil
 }
 
-func (resp *baseResponse) DecodeTyped(res any) error {
+func (resp *baseResponse) DecodeTyped(res any) (err error) {
 	resp.decodedTyped = true
 
-	var err error
 	if resp.buf.Len() > 0 {
+		if err = resp.buf.CheckLast(); err != nil {
+			return err
+		}
+
 		offset := resp.buf.Offset()
 		defer func() {
 			_ = resp.buf.Seek(offset)
@@ -559,7 +607,11 @@ func (resp *baseResponse) DecodeTyped(res any) error {
 		var l int
 
 		d := getDecoder(&resp.buf)
-		defer putDecoder(d)
+		defer func() {
+			if err == nil {
+				putDecoder(d)
+			}
+		}()
 
 		if l, err = d.DecodeMapLen(); err != nil {
 			return err
@@ -586,11 +638,14 @@ func (resp *baseResponse) DecodeTyped(res any) error {
 	return err
 }
 
-func (resp *SelectResponse) DecodeTyped(res any) error {
+func (resp *SelectResponse) DecodeTyped(res any) (err error) {
 	resp.decodedTyped = true
 
-	var err error
 	if resp.buf.Len() > 0 {
+		if err = resp.buf.CheckLast(); err != nil {
+			return err
+		}
+
 		offset := resp.buf.Offset()
 		defer func() {
 			_ = resp.buf.Seek(offset)
@@ -600,7 +655,11 @@ func (resp *SelectResponse) DecodeTyped(res any) error {
 		var l int
 
 		d := getDecoder(&resp.buf)
-		defer putDecoder(d)
+		defer func() {
+			if err == nil {
+				putDecoder(d)
+			}
+		}()
 
 		if l, err = d.DecodeMapLen(); err != nil {
 			return err
@@ -634,11 +693,14 @@ func (resp *SelectResponse) DecodeTyped(res any) error {
 	return err
 }
 
-func (resp *ExecuteResponse) DecodeTyped(res any) error {
+func (resp *ExecuteResponse) DecodeTyped(res any) (err error) {
 	resp.decodedTyped = true
 
-	var err error
 	if resp.buf.Len() > 0 {
+		if err = resp.buf.CheckLast(); err != nil {
+			return err
+		}
+
 		offset := resp.buf.Offset()
 		defer func() {
 			_ = resp.buf.Seek(offset)
@@ -647,7 +709,11 @@ func (resp *ExecuteResponse) DecodeTyped(res any) error {
 		var l int
 
 		d := getDecoder(&resp.buf)
-		defer putDecoder(d)
+		defer func() {
+			if err == nil {
+				putDecoder(d)
+			}
+		}()
 
 		if l, err = d.DecodeMapLen(); err != nil {
 			return err

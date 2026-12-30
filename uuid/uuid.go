@@ -27,6 +27,9 @@ import (
 // UUID external type.
 const uuid_extID = 2
 
+// Size of an encoded UUID.
+const uuidSize = 16
+
 //go:generate go tool gentypes -ext-code 2 -marshal-func marshalUUID -unmarshal-func unmarshalUUID -imports "github.com/google/uuid" uuid.UUID
 
 func marshalUUID(id uuid.UUID) ([]byte, error) {
@@ -56,7 +59,7 @@ func encodeUUID(e *msgpack.Encoder, v reflect.Value) error {
 
 // decodeUUID decodes a uuid.UUID value from the msgpack format.
 func decodeUUID(d *msgpack.Decoder, v reflect.Value) error {
-	var bytesCount = 16
+	var bytesCount = uuidSize
 	bytes := make([]byte, bytesCount)
 
 	n, err := d.Buffered().Read(bytes)
@@ -85,6 +88,10 @@ func init() {
 		})
 	msgpack.RegisterExtDecoder(uuid_extID, uuid.UUID{},
 		func(d *msgpack.Decoder, v reflect.Value, extLen int) error {
+			if extLen != uuidSize {
+				return fmt.Errorf("msgpack: invalid uuid length: got %d, wanted %d",
+					extLen, uuidSize)
+			}
 			return decodeUUID(d, v)
 		})
 }

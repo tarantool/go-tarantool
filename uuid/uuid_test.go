@@ -1,15 +1,18 @@
 package uuid_test
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tarantool/go-iproto"
 	"github.com/vmihailenco/msgpack/v5"
 
 	. "github.com/tarantool/go-tarantool/v3"
@@ -161,4 +164,75 @@ func runTestMain(m *testing.M) int {
 func TestMain(m *testing.M) {
 	code := runTestMain(m)
 	os.Exit(code)
+}
+
+// A UUID with a wrong size must not affect decoding of the values that follow.
+func TestUUID_invalidLength(t *testing.T) {
+	for _, data := range [][]byte{
+		append([]byte{0xd4, 0x02}, make([]byte, 17)...),
+		append([]byte{0xc7, 0x11, 0x02}, make([]byte, 17)...),
+	} {
+		var id uuid.UUID
+		require.ErrorContains(t, msgpack.Unmarshal(data, &id), "invalid uuid length")
+	}
+}
+
+func TestUUID_nilInResponse(t *testing.T) {
+	body := []byte{0x81, byte(iproto.IPROTO_DATA), 0x91, 0xc0}
+	resp, err := DecodeBaseResponse(Header{}, bytes.NewReader(body))
+	require.NoError(t, err)
+
+	var ids []uuid.UUID
+	require.ErrorContains(t, resp.DecodeTyped(&ids), "unexpected MessagePack value")
+}
+
+// A decoder of a user's extension type may use the library too.
+func TestUUID_nilInUserExt(t *testing.T) {
+	const extID = 70
+
+	type user struct{ ID uuid.UUID }
+
+	msgpack.RegisterExtDecoder(extID, user{},
+		func(d *msgpack.Decoder, v reflect.Value, _ int) error {
+			var fields map[string]uuid.UUID
+			err := d.Decode(&fields)
+			v.Set(reflect.ValueOf(user{fields["ID"]}))
+			return err
+		})
+	defer msgpack.UnregisterExt(extID)
+
+	body := []byte{0x81, byte(iproto.IPROTO_DATA), 0x91, 0xc7, 0x05, extID,
+		0x81, 0xa2, 'I', 'D', 0xc0}
+	resp, err := DecodeBaseResponse(Header{}, bytes.NewReader(body))
+	require.NoError(t, err)
+
+	_, err = resp.Decode()
+	require.ErrorContains(t, err, "unexpected MessagePack value")
+}
+
+// A payload of a user's extension type has a UUID that looks like a map and a huge
+// array after it. The array must not be available for a decoder.
+func TestUUID_hugeArrayInUserExt(t *testing.T) {
+	const extID = 71
+
+	type user struct{ value any }
+
+	msgpack.RegisterExtDecoder(extID, user{},
+		func(d *msgpack.Decoder, v reflect.Value, _ int) error {
+			value, err := d.DecodeInterface()
+			v.Set(reflect.ValueOf(user{value}))
+			return err
+		})
+	defer msgpack.UnregisterExt(extID)
+
+	payload := append([]byte{0x92, 0xd8, 0x02, 0xdf, 0xff, 0xff, 0xff, 0xff},
+		make([]byte, 11)...)
+	payload = append(payload, 0xdd, 0xff, 0xff, 0xff, 0xff)
+	body := append([]byte{0x81, byte(iproto.IPROTO_DATA), 0x91,
+		0xc7, byte(len(payload)), extID}, payload...)
+	resp, err := DecodeBaseResponse(Header{}, bytes.NewReader(body))
+	require.NoError(t, err)
+
+	_, err = resp.Decode()
+	require.Error(t, err)
 }

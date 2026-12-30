@@ -219,6 +219,11 @@ func (d Datetime) MarshalMsgpack() ([]byte, error) {
 
 // UnmarshalMsgpack implements a custom msgpack unmarshaler.
 func (d *Datetime) UnmarshalMsgpack(data []byte) error {
+	if len(data) != maxSize && len(data) != secondsSize {
+		return fmt.Errorf("invalid data length: got %d, wanted %d or %d",
+			len(data), secondsSize, maxSize)
+	}
+
 	var dt datetime
 
 	sec := binary.LittleEndian.Uint64(data)

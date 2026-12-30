@@ -38,6 +38,11 @@ type Interval struct {
 	Adjust Adjust
 }
 
+// maxIntervalSize is the maximum size of an encoded interval. An interval from
+// Tarantool takes at most 91 bytes: a number of fields and 9 pairs of a field type
+// and a value. The rest is reserved for new fields.
+const maxIntervalSize = 1024
+
 func (ival Interval) countNonZeroFields(adjust int64) int {
 	count := 0
 
@@ -197,7 +202,10 @@ func (ival *Interval) UnmarshalMsgpackFrom(d *msgpack.Decoder) error {
 
 // UnmarshalMsgpack implements a custom msgpack unmarshaler.
 func (ival *Interval) UnmarshalMsgpack(data []byte) error {
-	dec := msgpack.NewDecoder(bytes.NewReader(data))
+	dec := msgpack.GetDecoder()
+	defer msgpack.PutDecoder(dec)
+
+	dec.Reset(bytes.NewReader(data))
 	return ival.UnmarshalMsgpackFrom(dec)
 }
 
@@ -224,10 +232,22 @@ func encodeInterval(e *msgpack.Encoder, v reflect.Value) (err error) {
 	return val.MarshalMsgpackTo(e)
 }
 
-func decodeInterval(d *msgpack.Decoder, v reflect.Value) (err error) {
+// decodeInterval decodes an interval from exactly extLen bytes. The number of
+// fields in the payload must not affect decoding of the values that follow.
+func decodeInterval(d *msgpack.Decoder, v reflect.Value, extLen int) error {
+	if extLen > maxIntervalSize {
+		return fmt.Errorf("msgpack: invalid interval length: got %d, wanted at most %d",
+			extLen, maxIntervalSize)
+	}
+
+	data := make([]byte, extLen)
+	if err := d.ReadFull(data); err != nil {
+		return fmt.Errorf("msgpack: can't read bytes on interval decode: %w", err)
+	}
+
 	val := Interval{}
-	if err = val.UnmarshalMsgpackFrom(d); err != nil {
-		return
+	if err := val.UnmarshalMsgpack(data); err != nil {
+		return err
 	}
 
 	v.Set(reflect.ValueOf(val))
@@ -313,8 +333,5 @@ func init() {
 
 			return
 		})
-	msgpack.RegisterExtDecoder(interval_extId, Interval{},
-		func(d *msgpack.Decoder, v reflect.Value, extLen int) error {
-			return decodeInterval(d, v)
-		})
+	msgpack.RegisterExtDecoder(interval_extId, Interval{}, decodeInterval)
 }

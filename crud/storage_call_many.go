@@ -144,7 +144,7 @@ func (r *StorageCallManyResult) DecodeMsgpack(d *msgpack.Decoder) error {
 				return err
 			}
 
-			results := make([]StorageCallManyResultItem, resultsLen)
+			results := make([]StorageCallManyResultItem, max(resultsLen, 0))
 			for i := range resultsLen {
 				item := StorageCallManyResultItem{returnType: r.returnType}
 				if err = d.Decode(&item); err != nil {

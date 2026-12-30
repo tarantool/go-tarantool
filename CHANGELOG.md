@@ -95,6 +95,27 @@ Versioning](http://semver.org/spec/v2.0.0.html) except to the first release.
   panicking.
 * `tcs.Start()` left the spawned tarantool running when it failed to connect
   to it.
+* A malformed response could crash the whole client process: a length of an
+  array or a map was trusted, so several bytes were enough to exhaust the
+  memory, and nested values could overflow the stack. The structure of a
+  response is now checked before decoding, and a malformed one is an error.
+  Values nested deeper than 10000 levels are not supported. A decoder of a
+  custom extension type must read exactly its payload.
+* A panic on decoding of a response with unexpected data. It is an error now:
+  a map key of an unhashable type (an array, for example), `nil` instead of
+  a UUID, a datetime, an interval, a decimal or an Arrow value in a typed
+  response, a duplicate key, a `nil` stack of errors, a `nil` list of protocol
+  features, a `nil` space in a schema, SQL metadata with unexpected types,
+  CRUD results with a `nil` list, and a greeting with a short salt.
+* `datetime.Interval` and UUID decoders ignored the size of the encoded value,
+  so a malformed value affected decoding of the values that follow it.
+* `decimal.Decimal.UnmarshalMsgpack()` and
+  `datetime.Datetime.UnmarshalMsgpack()` panicked on too short data. A decimal
+  number with an exponent that Tarantool does not support is an error now.
+* `crud.UnflattenRows()` and `Exists()`, `State()` and `Identify()` methods of
+  `queue.Queue` panicked on unexpected data.
+* Errors about an unexpected response no longer include the received values:
+  their string representation could take gigabytes.
 
 ## [v3.0.2] - 2026-09-10
 

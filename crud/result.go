@@ -117,7 +117,7 @@ func (r *Result) DecodeMsgpack(d *msgpack.Decoder) error {
 				return err
 			}
 
-			metadata := make([]FieldFormat, metadataLen)
+			metadata := make([]FieldFormat, max(metadataLen, 0))
 
 			for i := range metadataLen {
 				fieldFormat := FieldFormat{}

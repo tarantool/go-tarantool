@@ -3,6 +3,7 @@ package tarantool
 import (
 	"bytes"
 	"fmt"
+	"strings"
 
 	"github.com/vmihailenco/msgpack/v5"
 )
@@ -50,14 +51,17 @@ type BoxError struct {
 
 // Error converts a BoxError to a string.
 func (e *BoxError) Error() string {
-	s := fmt.Sprintf("%s (%s, code 0x%x), see %s line %d",
-		e.Msg, e.Type, e.Code, e.File, e.Line)
+	var s strings.Builder
 
-	if e.Prev != nil {
-		return fmt.Sprintf("%s: %s", s, e.Prev)
+	for cur := e; cur != nil; cur = cur.Prev {
+		if cur != e {
+			s.WriteString(": ")
+		}
+		fmt.Fprintf(&s, "%s (%s, code 0x%x), see %s line %d",
+			cur.Msg, cur.Type, cur.Code, cur.File, cur.Line)
 	}
 
-	return s
+	return s.String()
 }
 
 // Depth computes the count of errors in stack, including the current one.
@@ -91,6 +95,11 @@ func decodeBoxError(d *msgpack.Decoder) (*BoxError, error) {
 		case keyErrorStack:
 			if larr, err = d.DecodeArrayLen(); err != nil {
 				return nil, err
+			}
+
+			if larr <= 0 {
+				errorStack = nil
+				continue
 			}
 
 			errorStack = make([]BoxError, larr)
@@ -143,7 +152,7 @@ func decodeBoxError(d *msgpack.Decoder) (*BoxError, error) {
 							if mapk, err = d.DecodeString(); err != nil {
 								return nil, err
 							}
-							if mapv, err = d.DecodeInterface(); err != nil {
+							if mapv, err = decodeInterface(d); err != nil {
 								return nil, err
 							}
 							errorStack[i].Fields[mapk] = mapv
@@ -279,17 +288,21 @@ func (e *BoxError) UnmarshalMsgpack(b []byte) error {
 		panic("cannot unmarshal to a nil pointer")
 	}
 
-	buf := bytes.NewBuffer(b)
-
-	dec := getDecoder(buf)
-	defer putDecoder(dec)
-
-	if val, err := decodeBoxError(dec); err != nil {
+	buf := smallBuf{b: b}
+	if err := buf.CheckLast(); err != nil {
 		return err
-	} else {
-		*e = *val
-		return nil
 	}
+
+	dec := getDecoder(&buf)
+	val, err := decodeBoxError(dec)
+	if err != nil {
+		return err
+	}
+	putDecoder(dec)
+
+	*e = *val
+
+	return nil
 }
 
 // MarshalMsgpack serializes the BoxError into a MessagePack representation.

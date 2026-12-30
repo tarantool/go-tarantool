@@ -469,3 +469,21 @@ func TestIntervalString_EdgeCases(t *testing.T) {
 		})
 	}
 }
+
+// Values after an interval must not depend on a number of fields in the interval.
+func TestInterval_decodeUsesPayloadOnly(t *testing.T) {
+	// The interval announces two fields, but it has only one.
+	short := []byte{0xc7, 0x03, 0x06, 0x02, 0x00, 0x01}
+	// The interval has an extra byte.
+	long := []byte{0xc7, 0x04, 0x06, 0x01, 0x00, 0x01, 0x05}
+
+	var res []any
+	require.Error(t, msgpack.Unmarshal(append([]byte{0x93}, append(short, 0x01, 0x02)...), &res))
+
+	require.NoError(t, msgpack.Unmarshal(append([]byte{0x92}, append(long, 0x07)...), &res))
+	require.Equal(t, []any{Interval{Year: 1, Adjust: ExcessAdjust}, int8(7)}, res)
+
+	huge := []byte{0xc9, 0xff, 0xff, 0xff, 0xff, 0x06, 0x00}
+	var ival Interval
+	require.ErrorContains(t, msgpack.Unmarshal(huge, &ival), "invalid interval length")
+}
